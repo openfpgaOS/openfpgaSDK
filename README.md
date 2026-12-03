@@ -834,7 +834,7 @@ single superset bitstream, so this split is Pocket-only.)
 | Bundled image | Seed | Setup at 100 MHz | Worst hold |
 | --- | ---: | ---: | ---: |
 | os20 | 18 | −0.734 ns | +0.071 ns |
-| os25 | 22 | −0.431 ns | +0.099 ns |
+| os25 | 15 | −0.381 ns | +0.024 ns |
 
 Both are configured at 100 MHz and do **not** close main-clock setup timing;
 they are overclocked builds. `runtime/MANIFEST` records the exact images.

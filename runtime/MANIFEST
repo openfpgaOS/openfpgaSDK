@@ -1,8 +1,13 @@
+# Scoped Pocket refresh 2026-12-02 (openfpgaOS source 9413095):
+# pocket/os25.rbf_r and pocket/ap_core.sof only. The CPU goes first at the
+# SDRAM arbiter while the GPU command ring is short; GPU and CPU write queues
+# in MLAB; CPU timing transforms without extra cycles. os25: seed 15, setup
+# -0.381 ns, worst hold +0.024 ns at 100 MHz; this is not timing closure.
+# pocket/os.bin is unchanged. Earlier notes below describe earlier images.
 # Scoped Pocket refresh 2026-11-20 (openfpgaOS source f36f499), SDK 0.9.7:
 # pocket/os.bin reports API 0.9.1 (mixer mix-down /4) and must only be paired
 # with images built from the /4 mixer; both bundled images are.
 # os20: seed 18, setup -0.734 ns, worst hold +0.071 ns (source ceeffcc).
-# os25: seed 22, setup -0.431 ns, worst hold +0.099 ns (source f36f499).
 # Configured 100 MHz; this is not 100 MHz timing closure.
 # ap_core.sof is the selected os25 SOF. loader.bin and bank.ofsf unchanged.
 # os25zf, os30, os30-macxf and os30-vtx were removed: they predate the /4
@@ -15,8 +20,8 @@
 769c01d5b16c190a9d7745264e5072e4  ./bank.ofsf
 2e5435c21ecd8f018f40b3e9acc927b9  ./mister/openfpgaOS.rbf
 198dc5b243f94e8b47b81bdf4390c477  ./mister/os.bin
-07856781c58b92d2e4491b5dd6e722ca  ./pocket/ap_core.sof
+df392d3fb75b9bafd8f8299ebb3bc890  ./pocket/ap_core.sof
 48c625e82daf68d14680893ac8cb27af  ./pocket/loader.bin
 b84abcfecad61b500e766315b3b616c3  ./pocket/os20.rbf_r
-2bbdf0c7bb014682219a7aa7a5ed9d92  ./pocket/os25.rbf_r
+6a21176b54cdc03c89ac91d74a7ef45b  ./pocket/os25.rbf_r
 1cfb6a10ab683f3a223736f5fadbac76  ./pocket/os.bin
