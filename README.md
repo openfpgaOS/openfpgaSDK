@@ -406,7 +406,8 @@ of_input_set_deadzone(4000);          // Stick deadzone (default: 0)
 
 ### Timer — `of_timer.h` / `<time.h>` / `<unistd.h>`
 
-100 MHz hardware timer. Time queries via `<time.h>`, delays via `<unistd.h>`.
+Hardware timer at the CPU clock (`of_get_caps()->cpu_freq_hz`; 95 MHz on the
+Pocket). Time queries via `<time.h>`, delays via `<unistd.h>`.
 
 ```c
 #include <time.h>
@@ -788,8 +789,8 @@ src/sdk/platforms/
 
 The per-platform core artifacts live under `runtime/` and are synced from an openfpgaOS checkout with `make sdk DEST=path/to/this/sdk` — they are build artifacts, not files to edit:
 
-- `runtime/pocket/` — Pocket: `os20.rbf_r` and `os25.rbf_r` (two bitstream
-  variants — see [Bitstream Variants](#bitstream-variants-pocket)), `os.bin`,
+- `runtime/pocket/` — Pocket: `os20.rbf_r`, `os25.rbf_r` and `os30.rbf_r` (three
+  bitstream variants — see [Bitstream Variants](#bitstream-variants-pocket)), `os.bin`,
   `loader.bin`, `ap_core.sof`; `runtime/bank.ofsf` is shared
 - `runtime/mister/` — MiSTer: `os.bin` (`make sdk` no longer vendors the core bitstream into game repos — the game-agnostic core installs once from the openfpgaOS MiSTer core release, `make package/release TARGET=mister` in openfpgaOS)
 
@@ -826,28 +827,31 @@ Everything else — video, audio, GPU, mixer, MIDI, saves, file I/O, the SDL2 la
 
 ## Bitstream Variants (Pocket)
 
-The Pocket's Cyclone V can't fit every feature at once, so the SDK ships two
+The Pocket's Cyclone V can't fit every feature at once, so the SDK ships three
 bitstream variants of the same firmware. `os.bin` is one caps-driven binary
-for both; the FPGA image selects the hardware. (MiSTer's larger FPGA gets a
-single superset bitstream, so this split is Pocket-only.)
+for all of them; the FPGA image selects the hardware. (MiSTer's larger FPGA
+gets a single superset bitstream, so this split is Pocket-only.)
 
-| Bundled image | Seed | Setup at 100 MHz | Worst hold |
+All three run the CPU, GPU and SDRAM at **95 MHz**. The kernel reads the
+clock from the bitstream and derives its timers from it; applications get it
+from `of_get_caps()->cpu_freq_hz` and must not assume 100 MHz.
+
+| Bundled image | Seed | Setup at 95 MHz | Worst hold |
 | --- | ---: | ---: | ---: |
-| os20 | 18 | −0.734 ns | +0.071 ns |
-| os25 | 15 | −0.381 ns | +0.024 ns |
+| os20 | 33 | −0.024 ns | +0.023 ns |
+| os25 | 9 | +0.065 ns | +0.061 ns |
+| os30 | 7 | +0.180 ns | +0.095 ns |
 
-Both are configured at 100 MHz and do **not** close main-clock setup timing;
-they are overclocked builds. `runtime/MANIFEST` records the exact images.
-The SDK's `ap_core.sof` (used by `make debug`) is the os25 fit.
+os25 and os30 close timing. os20 misses by 24 ps on one path inside its
+dual-issue CPU, at the slow 85 °C corner only. `runtime/MANIFEST` records the
+exact images. The SDK's `ap_core.sof` (used by `make debug`) is the os25 fit.
 
-**Kernel and bitstream belong together.** The bundled `os.bin` reports API
-0.9.1, which tells applications that the mixer divides the final mix by 4
-instead of 16 (`of_get_version() >= OF_VERSION(0,9,1)`). Both bundled images
-are built with that mixer. Don't pair this `os.bin` with an older `.rbf_r`,
-or an older `os.bin` with these images. SDK 0.9.6 also shipped `os30`,
-`os25zf`, `os30-macxf` and `os30-vtx` images; they predate this kernel and
-were removed in 0.9.7. Games that need os30 (Quake2) bundle their own
-matching core and kernel.
+**Kernel and bitstream belong together.** Each image carries the boot code
+from the same firmware build as the bundled `os.bin`, so don't pair this
+`os.bin` with an older `.rbf_r`, or an older `os.bin` with these images. The
+kernel reports API 0.9.1, which tells applications that the mixer divides the
+final mix by 4 instead of 16 (`of_get_version() >= OF_VERSION(0,9,1)`); all
+three images are built with that mixer.
 
 The os25 image omits the GPU command-upload DMA engine: `of_gpu_init()`
 selects direct CPU uploads when the GPU status register advertises them, and
@@ -857,9 +861,9 @@ Install a core and the application ELFs built with the same SDK together.
 ### Selecting the variant for a core
 
 A core pins one variant: its `core.json` names one bitstream in `cores[]`.
-The bundled demo core uses `os25.rbf_r`. For a custom core, choose at scaffold
-time (`scripts/customize.sh --variant os20|os25`; `os30` is accepted for
-when its image returns, and fails at build time while it is absent) or override per build with
+The bundled demo core uses `os25.rbf_r`; the `openfpgaOS3D` demo core uses
+`os30.rbf_r`. For a custom core, choose at scaffold time
+(`scripts/customize.sh --variant os20|os25|os30`) or override per build with
 `VARIANT=os20 make build CORE=<name>`.
 
 `make debug` JTAG-loads the fixed `ap_core.sof` (os25) and pushes your ELF onto
@@ -867,25 +871,27 @@ the running bitstream, so it always exercises os25.
 
 ### What each variant gives you
 
-| Capability | **os20** (2D) | **os25** (default — 2.5D) |
-|---|:---:|:---:|
-| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D, Quake |
-| Baseline affine spans, colormaps, translucency table | ✓ | ✓ |
-| Perspective span groups (`OF_HW_GPU_PERSP`) | — | ✓ |
-| Compact span groups, column lists, parametric span lists | — | ✓ |
-| Hardware vertex triangles (`OF_HW_GPU_VERT_TRI`) | — | — |
-| HW audio mixer (32 voices) | ✓ | ✓ |
-| Analogizer / SNAC, 4-player input | ✓ | ✓ |
-| Mixer API, MIDI, save slots, file I/O, video, input | ✓ | ✓ |
+| Capability | **os20** (2D) | **os25** (default — 2.5D) | **os30** (3D) |
+|---|:---:|:---:|:---:|
+| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D, Quake | Quake2, SM64, `triangles` |
+| Baseline affine spans | ✓ | ✓ | ✓ |
+| Colormaps, translucency table | ✓ | ✓ | — |
+| Truecolor RGB565 spans (`OF_HW_GPU_TRUECOLOR`) | — | — | ✓ |
+| Perspective span groups (`OF_HW_GPU_PERSP`) | — | ✓ | ✓ |
+| Compact span groups, column lists, parametric span lists | — | ✓ | — |
+| Hardware vertex triangles (`OF_HW_GPU_VERT_TRI`) | — | — | ✓ |
+| HW audio mixer (32 voices) | ✓ | ✓ | ✓ |
+| Analogizer / SNAC, 4-player input | ✓ | ✓ | — |
+| Mixer API, MIDI, save slots, file I/O, video, input | ✓ | ✓ | ✓ |
 
 ### The rule: gate on capabilities, never on the variant
 
 Read `of_get_caps()` / `of_has_feature()` and light up hardware only when its
-bit is set, with a fallback for when it isn't. Then **one `.elf` runs on both
-variants** (and on MiSTer) unchanged:
+bit is set, with a fallback for when it isn't. Then **one `.elf` runs on every
+variant** (and on MiSTer) unchanged:
 
 ```c
-if (of_has_feature(OF_HW_GPU_VERT_TRI))            /* MiSTer: HW triangles        */
+if (of_has_feature(OF_HW_GPU_VERT_TRI))            /* os30 / MiSTer: HW triangles */
     draw_with_vert_tri();
 else if (of_has_feature(OF_HW_GPU_PERSP))          /* os25 / MiSTer: persp spans  */
     draw_with_span_groups();
@@ -893,13 +899,10 @@ else
     draw_on_cpu();                                  /* always-available fallback   */
 ```
 
-The `triangles` demo uses the hardware vertex-triangle path, which needs an
-os30 image. Its source, the `openfpgaOS3D` demo core and its `openfpgaos3d`
-platform stay in the tree, but 0.9.7 ships no os30 image, so `make package
-CORE=sdk` leaves them out of the bundle. They are packaged again as soon as an
-os30 image built for the current kernel is in `runtime/pocket/os30.rbf_r`.
-Until then, build `triangles` per app for MiSTer
-(`make build APP=triangles TARGET=mister`).
+The `triangles` demo uses the hardware vertex-triangle path, which needs the
+os30 image. It runs on the `openfpgaOS3D` demo core, which has its own
+`openfpgaos3d` platform so the Pocket loads the os30 bitstream for it; `make
+package CORE=sdk` bundles both cores.
 
 To rebuild a variant from source in the
 [openfpgaOS](https://github.com/openfpgaOS/openfpgaOS) repo:

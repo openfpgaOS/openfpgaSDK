@@ -7,7 +7,7 @@ checkout built from it.
 ## What this is
 
 SDK for **openfpgaOS** — a bare-metal RISC-V game runtime (VexiiRiscv
-rv32imafc @ 100 MHz, 64 MB SDRAM) on two platforms: **Analogue Pocket**
+rv32imafc, 95 MHz on the Pocket, 64 MB SDRAM) on two platforms: **Analogue Pocket**
 and **MiSTer** (DE10-Nano / SuperStation One). One app `.elf` runs
 unchanged on both; everything platform-specific arrives at runtime via
 the capability/services tables (`of_get_caps()`, auxv). Apps are trusted,

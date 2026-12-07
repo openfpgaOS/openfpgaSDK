@@ -41,11 +41,9 @@ BUILD     = $(SDK_ROOT)/build/pocket/sdk
 APPS = $(sort $(patsubst %/,%,$(dir $(wildcard */Makefile))))
 
 # The os30 3D demo core (dist/sdk/Cores/ThinkElastic.openfpgaOS3D, platform
-# openfpgaos3d, the triangles demo) stays in the tree, but SDK 0.9.7 ships no
-# os30 image: the last one predates the API 0.9.1 kernel.  While
-# runtime/pocket/os30.rbf_r is absent the release step leaves that core, its
-# platform and triangles.elf out of the bundle; they return by themselves once
-# an os30 image built for the current kernel is published into runtime/pocket/.
+# openfpgaos3d, the triangles demo) is bundled when runtime/pocket/os30.rbf_r
+# is present, as it is from SDK 0.9.9.  Without it the release step leaves
+# that core, its platform and triangles.elf out of the bundle.
 HAVE_OS30 = $(wildcard $(RUNTIME_POCKET)/os30.rbf_r)
 POCKET_SKIP = $(if $(HAVE_OS30),,triangles)
 
