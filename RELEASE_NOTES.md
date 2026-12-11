@@ -1,9 +1,9 @@
 # openfpgaOS SDK for Analogue Pocket v0.9.10
 
-This release changes the os30 image only. The standard os30 is now the
-Half-Life profile at 95 MHz, the image the Half-Life port is built and tested
-on. The kernel, os20, os25, the loader and `ap_core.sof` are the same files as
-in 0.9.9.
+This release changes the os30 image and fixes the HUD of the `triangles`
+demo. The standard os30 is now the Half-Life profile at 95 MHz, the image the
+Half-Life port is built and tested on. The kernel, os20, os25, the loader and
+`ap_core.sof` are the same files as in 0.9.9.
 
 Extract `openfpgaOS-SDK-v0.9.10.zip` to the SD-card root and merge the
 folders. Install the whole ZIP: the kernel and the images belong together.
@@ -26,8 +26,17 @@ don't mix them with files from an older SDK.
   update.
 - **Affected titles.** Quake2 and SM64 (os30 only) and Quake's os30 menu
   entry relied on parts of the previous os30; they are being updated for this
-  image. Until then, keep their 0.9.9 runtime. The `openfpgaOS3D` demo core
-  and the `triangles` demo use vertex triangles, which this image keeps.
+  image. Until then, keep their 0.9.9 runtime.
+- **The `openfpgaOS3D` demo core needs no change.** Its `triangles` demo
+  uses only features this image keeps: the 0x4A surface state with the 0x4E
+  RGB565 vertex triangle (`OF_HW_GPU_VERT_TRI` and `OF_HW_GPU_VCOLOR`),
+  perspective, the z-buffer and fast texture memory. In a simulator model of
+  this image it renders the same pixels as on a model of the previous os30.
+  Without the VI filter its picture on the LCD is sharper.
+- **`triangles` HUD fix.** The HUD text now updates. The demo re-uploaded the
+  HUD texture without flushing the GPU texture cache, so on cores with fast
+  texture memory (every os30 so far) the HUD kept the text of its first frame.
+  The B, R and T glyphs are also fixed.
 - The previous os30 can still be built from openfpgaOS with
   `make build VARIANT=os30 OS30_CLASSIC=1`; it is not shipped.
 

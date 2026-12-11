@@ -9,9 +9,9 @@
  * the os30 hardware vert-tri raster.
  *
  * A grid of spinning brick-textured cubes.  The os30 bitstream builds the
- * vert-tri rasteriser (VERT_TRI + VCOLOR/DIRECT_COLOR + PERSP) but deliberately
- * does NOT build the transform-and-light front-end (no INCLUDE_XFORM /
- * OF_HW_GPU_XFORM_RGB), so the CPU does the per-vertex math itself: for each
+ * vert-tri rasteriser (VERT_TRI + VCOLOR/DIRECT_COLOR + PERSP) but does not
+ * advertise the transform-and-light front-end (OF_HW_GPU_XFORM_RGB), so the
+ * CPU does the per-vertex math itself: for each
  * visible face vertex it applies the shared model->camera matrix, perspective-
  * projects to screen, and forms the perspective texture terms (raw texel s/t
  * plus a per-triangle-scaled 1/w in zi) and the decoupled z-buffer depth.  It
@@ -138,11 +138,11 @@ static uint16_t glyph_bits(char ch)
     case '3': return 0x73cf; case '4': return 0x5bc9; case '5': return 0x79cf;
     case '6': return 0x79ef; case '7': return 0x7249; case '8': return 0x7bef;
     case '9': return 0x7bcf;
-    case 'A': return 0x5bef; case 'B': return 0x7bcf; case 'C': return 0x7927;
+    case 'A': return 0x2bed; case 'B': return 0x6bae; case 'C': return 0x7927;
     case 'E': return 0x79e7; case 'F': return 0x79e4; case 'G': return 0x79af;
     case 'I': return 0x7497; case 'L': return 0x4927; case 'N': return 0x5fed;
-    case 'P': return 0x7be4; case 'R': return 0x7bed; case 'S': return 0x79cf;
-    case 'T': return 0x7484; case 'U': return 0x5b6f; case 'X': return 0x5aad;
+    case 'P': return 0x7be4; case 'R': return 0x6bad; case 'S': return 0x79cf;
+    case 'T': return 0x7492; case 'U': return 0x5b6f; case 'X': return 0x5aad;
     case '%': return 0x5265; case ':': return 0x0410; case '.': return 0x0002;
     case ' ': return 0x0000;
     default:  return 0x0000;
@@ -165,22 +165,27 @@ static void hud_update(const char *l1, const char *l2)
 {
     if (!strcmp(l1, hud_l1) && !strcmp(l2, hud_l2))
         return;
+    /* Drain first.  This only runs when the text actually changes (~once a
+     * second), so the cost is negligible; it stops us clobbering a frame still
+     * fetching the old HUD, and the texture-cache flush below needs an idle GPU. */
+    of_gpu_finish();
     for (int i = 0; i < HUD_W * HUD_H; ++i)
         hud_tex[i] = hud_plate;
     hud_text(2, 1, l1, hud_text_col);
     hud_text(2, 9, l2, hud_text_col);
     if (tex_fast) {
         /* The HUD lives in the fast tier; re-upload in place so the domain
-         * never has to flip to SDRAM.  Drain first — this only runs when the
-         * text actually changes (~once a second), so the cost is negligible,
-         * and it stops us clobbering a frame still fetching the old HUD. */
-        of_gpu_finish();
+         * never has to flip to SDRAM. */
         _of_gpu_fast_tex_upload(of_texture_gpu_addr(&hud_th),
                                 (const uint32_t *)hud_tex,
                                 (HUD_W * HUD_H * FB_BPP + 3) >> 2);
     } else {
         of_cache_flush_range(hud_tex, HUD_W * HUD_H * FB_BPP);
     }
+    /* The GPU texture cache sees neither fast-tier uploads nor CPU writes to
+     * SDRAM.  Without this flush it keeps serving the HUD texels it cached on
+     * the first frame, and the HUD text never changes. */
+    GPU_TEX_FLUSH = 1u;
     snprintf(hud_l1, sizeof(hud_l1), "%s", l1);
     snprintf(hud_l2, sizeof(hud_l2), "%s", l2);
 }
@@ -604,7 +609,7 @@ int main(int argc, char **argv)
     of_gpu_init();
 
     /* CPU geometry feeds the os30 vert-tri raster: needs the raster + truecolour
-     * + perspective, but NOT the XFORM front-end (os30 omits INCLUDE_XFORM). */
+     * + perspective, but NOT the XFORM front-end (os30 clears OF_HW_GPU_XFORM_RGB). */
     const uint32_t need = OF_HW_GPU_VERT_TRI | OF_HW_GPU_VCOLOR | OF_HW_GPU_PERSP;
     if ((caps->hw_features & need) != need) {
         char buf[96];
