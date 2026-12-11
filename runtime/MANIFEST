@@ -1,10 +1,13 @@
-# Pocket refresh 2026-12-07 (openfpgaOS source 2b1934e), SDK 0.9.9:
-# pocket/os.bin, os20.rbf_r, os25.rbf_r, os30.rbf_r and ap_core.sof (os25).
-# All three images run at 95 MHz and carry the boot code from the same
-# firmware build as os.bin; pair them only with each other.
+# Pocket refresh 2026-12-10, SDK 0.9.10: pocket/os30.rbf_r is the standard
+# os30 of openfpgaOS 0d04f03 (core 0.9.7): the Half-Life profile at 95 MHz,
+# seed 36, setup +0.007 ns, worst hold +0.098 ns, with the boot code of the
+# firmware build that gives this os.bin (56ba596b).
+# Unchanged from SDK 0.9.9 (openfpgaOS source 2b1934e): pocket/os.bin,
+# os20.rbf_r, os25.rbf_r and ap_core.sof (os25). All three images run at
+# 95 MHz and carry the boot code from that firmware build; pair them only with
+# each other.
 # os20: seed 33, setup -0.024 ns, worst hold +0.023 ns (not closed).
 # os25: seed 9, setup +0.065 ns, worst hold +0.061 ns.
-# os30: seed 7, setup +0.180 ns, worst hold +0.095 ns.
 # loader.bin and bank.ofsf unchanged. MiSTer entries retain their prior
 # provenance.
 # openfpgaOS runtime publish manifest — written by 'make sdk'.
@@ -18,5 +21,5 @@ c3d2d419015ee2c47e53651579741115  ./pocket/ap_core.sof
 48c625e82daf68d14680893ac8cb27af  ./pocket/loader.bin
 257f916cbc63086bc86989b5f27b811d  ./pocket/os20.rbf_r
 1673e61c4ba5ade52e8c64d89fdf5a3c  ./pocket/os25.rbf_r
-95923193084a0db23fac61b4eb0ca252  ./pocket/os30.rbf_r
+64e14d505fe89e12ab56886fe4bde800  ./pocket/os30.rbf_r
 93b5df4c8c58f9a88127cefd084ba0a9  ./pocket/os.bin

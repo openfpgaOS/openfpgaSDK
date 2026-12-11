@@ -9,8 +9,8 @@
             "description": "openfpgaOS on VexiiRiscv RISC-V CPU",
             "author": "ThinkElastic",
             "url": "",
-            "version": "0.9.9",
-            "date_release": "2026-12-07"
+            "version": "0.9.10",
+            "date_release": "2026-12-10"
         },
         "framework": {
             "target_product": "Analogue Pocket",

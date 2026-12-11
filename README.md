@@ -840,9 +840,10 @@ from `of_get_caps()->cpu_freq_hz` and must not assume 100 MHz.
 | --- | ---: | ---: | ---: |
 | os20 | 33 | −0.024 ns | +0.023 ns |
 | os25 | 9 | +0.065 ns | +0.061 ns |
-| os30 | 7 | +0.180 ns | +0.095 ns |
+| os30 | 36 | +0.007 ns | +0.098 ns |
 
-os25 and os30 close timing. os20 misses by 24 ps on one path inside its
+os25 and os30 close timing (os30 is the Half-Life profile; 1 of 40 seeds
+closes). os20 misses by 24 ps on one path inside its
 dual-issue CPU, at the slow 85 °C corner only. `runtime/MANIFEST` records the
 exact images. The SDK's `ap_core.sof` (used by `make debug`) is the os25 fit.
 
@@ -873,13 +874,16 @@ the running bitstream, so it always exercises os25.
 
 | Capability | **os20** (2D) | **os25** (default — 2.5D) | **os30** (3D) |
 |---|:---:|:---:|:---:|
-| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D, Quake | Quake2, SM64, `triangles` |
+| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D, Quake | Half-Life, `triangles` (Quake2, SM64 being updated) |
 | Baseline affine spans | ✓ | ✓ | ✓ |
 | Colormaps, translucency table | ✓ | ✓ | — |
-| Truecolor RGB565 spans (`OF_HW_GPU_TRUECOLOR`) | — | — | ✓ |
+| Truecolor RGB565 spans (`OF_HW_GPU_TRUECOLOR`) | — | — | ✓ (every span writes RGB565) |
+| Spans that write 8-bit pixels | ✓ | ✓ | — |
 | Perspective span groups (`OF_HW_GPU_PERSP`) | — | ✓ | ✓ |
 | Compact span groups, column lists, parametric span lists | — | ✓ | — |
 | Hardware vertex triangles (`OF_HW_GPU_VERT_TRI`) | — | — | ✓ |
+| texel*C+D colour combiner (`OF_HW_GPU_COMBINE`) | — | — | — |
+| Half-Life fragment pipeline (alpha test/blend, fog, polygon offset, wide geometry, indexed fetch) | — | — | ✓ |
 | HW audio mixer (32 voices) | ✓ | ✓ | ✓ |
 | Analogizer / SNAC, 4-player input | ✓ | ✓ | — |
 | Mixer API, MIDI, save slots, file I/O, video, input | ✓ | ✓ | ✓ |

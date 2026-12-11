@@ -1,37 +1,35 @@
-# openfpgaOS SDK for Analogue Pocket v0.9.9
+# openfpgaOS SDK for Analogue Pocket v0.9.10
 
-This release runs all three Pocket FPGA images at 95 MHz, brings the os30
-image back, and ships a new kernel. Applications built with 0.9.8 run
-unchanged. Rebuild GPU applications to pick up the `of_gpu_init()` change
-below.
+This release changes the os30 image only. The standard os30 is now the
+Half-Life profile at 95 MHz, the image the Half-Life port is built and tested
+on. The kernel, os20, os25, the loader and `ap_core.sof` are the same files as
+in 0.9.9.
 
-Extract `openfpgaOS-SDK-v0.9.9.zip` to the SD-card root and merge the
-folders. Install the whole ZIP: the kernel, the cores and the demo ELFs
-belong together. Each image carries the boot code from the same firmware
-build as `os.bin`, so don't mix them with files from an older SDK.
+Extract `openfpgaOS-SDK-v0.9.10.zip` to the SD-card root and merge the
+folders. Install the whole ZIP: the kernel and the images belong together.
+Each image carries the boot code from the same firmware build as `os.bin`, so
+don't mix them with files from an older SDK.
 
 ## Changes
 
-- **95 MHz.** The os20, os25 and os30 images run the CPU, GPU and SDRAM at
-  95 MHz instead of 100 MHz. os25 and os30 now close timing; at 100 MHz no
-  image did. The kernel reads the clock from the image and derives its
-  timers from it. Applications get it from `of_get_caps()->cpu_freq_hz`
-  (95,000,000) and must not assume 100 MHz. CPU, GPU and memory throughput
-  is up to 5% lower than 0.9.8's 100 MHz images.
-- **os30 is back.** `runtime/pocket/os30.rbf_r` is built for this kernel,
-  so `make package CORE=sdk` bundles the `openfpgaOS3D` demo core and the
-  `triangles` demo again. `scripts/customize.sh --variant os30` works for
-  custom cores.
-- **Picture position.** The first two columns of every line are no longer
-  black, and the last two source columns are no longer cut off. All three
-  images have the fix.
-- **Kernel.** `of_gpu_init()` and the boot code wait (bounded) for the GPU
-  to go idle before resetting it; resetting a busy GPU could hang it or
-  block the CPU's memory access. Saves and background file reads no longer
-  take the same memory chip at the same time, which could lose the rest of
-  a read in flight.
-- `src/sdk/include/of_gpu.h` carries the `of_gpu_init()` change.
-- `runtime/pocket/ap_core.sof` (used by `make debug`) is the new os25 fit.
+- **os30 is the Half-Life profile.** `runtime/pocket/os30.rbf_r` adds the
+  Half-Life GPU extensions: alpha test and blending, fog, polygon offset,
+  wide geometry, indexed vertex fetch and the extended fragment pipeline, plus
+  faster file loading (CRAM0 burst reads). It keeps hardware vertex
+  triangles (`OF_HW_GPU_VERT_TRI`), truecolor spans, perspective span groups
+  in truecolor, the clip-space vertex cache and the hardware mixer.
+- **What os30 no longer has.** The texel*C+D colour combiner
+  (`OF_HW_GPU_COMBINE`), the N64-style VI output filter, depth prefetch and
+  early-Z capture, spans that write 8-bit pixels (every span writes RGB565),
+  the 0x4B colour-index triangle and texture mirroring. Gate on
+  `of_has_feature()` as always; code that assumed these on os30 needs an
+  update.
+- **Affected titles.** Quake2 and SM64 (os30 only) and Quake's os30 menu
+  entry relied on parts of the previous os30; they are being updated for this
+  image. Until then, keep their 0.9.9 runtime. The `openfpgaOS3D` demo core
+  and the `triangles` demo use vertex triangles, which this image keeps.
+- The previous os30 can still be built from openfpgaOS with
+  `make build VARIANT=os30 OS30_CLASSIC=1`; it is not shipped.
 
 ## Timing
 
@@ -39,27 +37,25 @@ build as `os.bin`, so don't mix them with files from an older SDK.
 | --- | ---: | ---: | ---: |
 | os20 | 33 | -0.024 ns | +0.023 ns |
 | os25 | 9 | +0.065 ns | +0.061 ns |
-| os30 | 7 | +0.180 ns | +0.095 ns |
+| os30 | 36 | +0.007 ns | +0.098 ns |
 
 os20 misses by 24 ps on one path inside its dual-issue CPU, at the slow
-85 °C corner only (+0.123 ns at the slow 0 °C corner). None of 96 seeds
-closes it at 95 MHz.
+85 °C corner only. os30 uses 17,955 of 18,480 ALMs and 299 of 308 RAM blocks;
+1 of 40 seeds closes at 95 MHz.
 
 ## Release validation
 
-- All three images are built from openfpgaOS 2b1934e with the kernel in
-  this SDK. Clean rebuilds of os25 and os30 reproduce the selected images
-  bit for bit; the os20 rebuild reproduces seed 33's timing.
-- The os30 GPU acceptance suite passes 169/169 with the timing-only GPU
-  options this image uses. The scanout tests pass, including a new test of
-  the picture's horizontal position.
-- **Not yet run on a Pocket.** Neither the images nor the kernel have been
-  played on hardware for this release.
-- Every runtime manifest checksum matches, and the release-packaging
-  regression checks pass.
-
-If 0.9.9 is less stable than 0.9.8 on your Pocket, reinstall 0.9.8 and
-report it.
+- os30 is built from openfpgaOS 0d04f03 (core 0.9.7). Its boot code comes
+  from a firmware rebuild that reproduces this `os.bin` byte for byte; the
+  same seed with the Half-Life port's older boot code gives identical timing.
+- The os30 GPU acceptance suite with this image's options: 110 pass, and the
+  58 failures are exactly the listed cases that use the features above.
+- The Half-Life port qualifies on this profile: RTL pixel tests (1,203
+  triangle cases, 7.86 million fragment-math cases) and a 103-map simulated
+  campaign.
+- **Not yet run on a Pocket** with this kernel; the Half-Life image with the
+  0.9.7 kernel has been played on hardware.
+- Every runtime manifest checksum matches.
 
 ## Runtime identity
 
@@ -68,5 +64,5 @@ report it.
 | `os.bin` | `56ba596b877cc28a249e41cacb3f5ee01a637217ea8a0c6e1fc3394916c94dd7` |
 | `os20.rbf_r` | `05c9daceea2c9ae586d6fdfdb90ce6dc8c2fca777a546158458f27ff95366a7f` |
 | `os25.rbf_r` | `880bcb64b88e99123be07565e0cda9a1bec8c8ccb66e0658770591a92a393c80` |
-| `os30.rbf_r` | `80c1a845218bb531f2d8aed583761944c6f93373e3319c7cc667dc90d231d762` |
+| `os30.rbf_r` | `97e8560c619dcf3c8800841b61f8d032ea022a10d8c6b315519d112fcb933523` |
 | `loader.bin` | `fc1f8d37eb0fb322006b4428f0b59d2801c9b74978bd3f24103f5f9bbfca3c99` |
