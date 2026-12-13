@@ -117,6 +117,13 @@ a cached SDRAM scratch buffer; a doorbell DMA pulls them into the GPU's
 - Batch a frame's worth of commands, then `of_gpu_fence()` + `of_gpu_kick()`
   (or `of_gpu_submit()`); spin with `of_gpu_fence_reached(token)` /
   `of_gpu_wait(token)`; `of_gpu_finish()` is the blocking drain.
+- GPU-bound renderers can `#define OF_GPU_SOFT_QUEUE` before including
+  `of_gpu.h`: staged commands wait in a cached-SDRAM FIFO and are pumped
+  into the 4,096-word ring as it drains, so the CPU stops spinning when the
+  ring is full. Register `of_gpu_queue_tick()` as the 1 kHz timer callback
+  and call `of_gpu_queue_drain()` before `of_video_acquire_next()`. Size it
+  with `OF_GPU_QUEUE_WORDS` / `OF_GPU_QUEUE_PUMP_WORDS` (Half-Life: 16384 /
+  1024). Off by default; without the define nothing changes.
 - Page flip from the GPU pipeline: `of_gpu_flip_to(idx)` returns a fence
   token; pair with `of_video_acquire_next(just_flipped_idx, token)` for
   triple buffering without tearing or stalls.

@@ -463,7 +463,9 @@ static uint32_t _gpu_base;
  * offset remains only as a fallback for old cores / unusual init order. */
 #define OF_GPU_PALOOKUP_AXI_OFFSET 0x03FC0000u
 #define OF_GPU_PALOOKUP_STRIDE     0x00004000u  /* 16 KB per slot */
+#ifndef OF_GPU_PALOOKUP_SLOTS       /* a truecolor renderer can define 1 and save 240 KB */
 #define OF_GPU_PALOOKUP_SLOTS      16
+#endif
 #define OF_GPU_PALOOKUP_BYTES      (OF_GPU_PALOOKUP_STRIDE * OF_GPU_PALOOKUP_SLOTS)
 
 /* Doorbell-DMA scratch region — must live in SDRAM because gpu_core's
@@ -525,6 +527,452 @@ static uint32_t  _gpu_dbg_dma_spin_iters;
 static uint32_t  _gpu_dbg_ring_waits;
 static uint32_t  _gpu_dbg_ring_spin_iters;
 static uint32_t  _gpu_dbg_min_ring_free;
+
+/* ================================================================
+ * Software command queue (OF_GPU_SOFT_QUEUE, CPU-ring transport only)
+ *
+ * The hardware ring holds 4,096 words and has no back-pressure: a store
+ * into a full ring is dropped.  Without the queue, _gpu_ring_ensure()
+ * therefore spins on GPU_RING_RDPTR before a command is staged whenever
+ * the ring is short, and the CPU loses that time.  With the queue, staged
+ * commands wait in a FIFO in cached SDRAM and a pump copies them into the
+ * ring whenever it has room:
+ *
+ *   - at emit time, once OF_GPU_QUEUE_PUMP_WORDS more words are staged;
+ *   - inside every SDK GPU wait (fence, queue full, of_gpu_queue_drain);
+ *   - on of_gpu_kick / of_gpu_kick_now (non-blocking);
+ *   - from of_gpu_queue_tick(), which the application registers as the
+ *     1 kHz timer callback (interrupt context).
+ *
+ * The CPU blocks only when the ring AND the queue are full, on a fence,
+ * or in of_gpu_queue_drain().  Anything outside this header that waits
+ * for a GPU fence or flip without going through of_gpu_wait() /
+ * of_gpu_fence_reached() -- the kernel's of_video_acquire_next() is the
+ * one that matters -- must be preceded by of_gpu_queue_drain(): the
+ * timer only removes latency, correctness never depends on it.
+ *
+ * Layout.  _gpu_swq_buf is a linear buffer of units.  A unit is one length
+ * word followed by that many command words, always whole commands.  The
+ * unit being built (the "open" unit) lives past _gpu_swq_tail and is
+ * invisible to the pump; _gpu_batch_buf/_gpu_cmd_words describe it, so
+ * _gpu_ring_write/_gpu_ring_claim/_gpu_ring_commit are the same code as
+ * in the unqueued transports and claims stay contiguous.  Reservations
+ * are carved out of the open unit (_gpu_swq_room, a compare and a
+ * subtract); it is closed -- handed to the pump -- by the reservation
+ * that no longer fits OF_GPU_QUEUE_UNIT_WORDS, by every flush and wait,
+ * and by the first reservation after a timer tick that found the queue
+ * empty (so staged commands never wait more than a tick for a batch to
+ * fill).  When a unit does not fit before the end of the buffer the tail
+ * wraps to 0 and leaves an explicit _GPU_SWQ_WRAP marker for the pump.
+ *
+ * Single-owner rule.  The pump owns _gpu_swq_head, the ring write pointer
+ * and the known read pointer; it runs either in the timer interrupt or on
+ * the main thread with machine interrupts masked.  The main thread
+ * updates what the pump reads (unit lengths, wrap marker, tail) with
+ * interrupts masked as well.  The words of the open unit and
+ * _gpu_cmd_words belong to the main thread alone.
+ * ================================================================ */
+#ifdef OF_GPU_SOFT_QUEUE
+
+#ifndef OF_GPU_QUEUE_WORDS
+#define OF_GPU_QUEUE_WORDS       8192u   /* FIFO capacity in words (incl. unit headers) */
+#endif
+#ifndef OF_GPU_QUEUE_PUMP_WORDS
+#define OF_GPU_QUEUE_PUMP_WORDS  256u    /* emit-time pump: once per this many staged words */
+#endif
+#ifndef OF_GPU_QUEUE_TICK_WORDS
+#define OF_GPU_QUEUE_TICK_WORDS  (OF_GPU_RING_SIZE / 4u)  /* words per masked pump call / tick */
+#endif
+#ifndef OF_GPU_QUEUE_UNIT_WORDS
+#define OF_GPU_QUEUE_UNIT_WORDS  OF_GPU_QUEUE_PUMP_WORDS  /* open unit closes at this size */
+#endif
+
+/* The largest reservation (4,095 words) plus its header must fit a
+ * restarted buffer with one slot left for the wrap marker.  Smaller
+ * queues are a test knob only: a reservation that cannot fit traps. */
+#if (OF_GPU_QUEUE_WORDS < 4097u) && !defined(OF_GPU_QUEUE_ALLOW_SMALL)
+#error "OF_GPU_QUEUE_WORDS must hold the largest command (>= 4097 words)"
+#endif
+
+#define _GPU_SWQ_WRAP (~0u)
+
+typedef struct {
+    uint32_t high_water;    /* most words waiting in the queue (closed units) */
+    uint32_t units;         /* units closed (handed to the pump) */
+    uint32_t words;         /* command words staged */
+    uint32_t pumps;         /* pump calls that found room for a batch */
+    uint32_t publishes;     /* GPU_CTRL publishes */
+    uint32_t rdptr_polls;   /* GPU_RING_RDPTR reads by the pump */
+    uint32_t tick_pumps;    /* of those pump calls, from the timer tick */
+    uint32_t tick_words;    /* words copied by the timer tick */
+    uint32_t block_waits;   /* reservations that found ring + queue full */
+    uint32_t block_spins;   /* wait iterations in those */
+    uint32_t drain_waits;   /* of_gpu_queue_drain() calls that had to wait */
+    uint32_t drain_spins;
+    uint32_t flush_closes;  /* units closed by a kick, flush or wait */
+    uint32_t tick_closes;   /* units closed early at the timer tick's request */
+} of_gpu_queue_stats_t;
+
+static uint32_t _gpu_swq_buf[OF_GPU_QUEUE_WORDS]
+    __attribute__((aligned(OF_GPU_CACHE_LINE_BYTES), used));
+/* Index of the open unit's length slot; everything below it (from head,
+ * through the wrap marker) is closed and may be pumped.  Always
+ * <= OF_GPU_QUEUE_WORDS - 1 so the slot it names exists. */
+static volatile uint32_t _gpu_swq_tail __attribute__((used));
+static uint32_t _gpu_swq_head;          /* next unit to pump (pump-owned) */
+static uint32_t _gpu_swq_closed_words;  /* total staged in closed units (main) */
+static uint32_t _gpu_swq_pumped_words;  /* total copied into the ring (pump) */
+static uint32_t _gpu_swq_pump_mark;     /* closed_words value of the next emit-time pump */
+/* Words still reservable in the open unit without closing it.  Zero
+ * whenever the queue is not in use, so the emit fast path is one compare. */
+static uint32_t _gpu_swq_room;
+/* Set by the timer tick when the queue is empty but commands sit in the
+ * open unit: the next reservation closes it and pumps.  (The tick also
+ * zeroes _gpu_swq_room to steer that reservation off the fast path; if
+ * it lands inside the fast path's load/subtract/store the request is
+ * simply lost until the next tick.) */
+static volatile uint32_t _gpu_swq_tick_req;
+static of_gpu_queue_stats_t _gpu_swq_stat __attribute__((used));
+
+static inline uint32_t _gpu_irq_save(void) {
+    uint32_t prev;
+    __asm__ volatile("csrrci %0, mstatus, 0x8" : "=r"(prev) :: "memory");
+    return prev & 0x8u;
+}
+
+static inline void _gpu_irq_restore(uint32_t prev) {
+    if (prev)
+        __asm__ volatile("csrrsi zero, mstatus, 0x8" ::: "memory");
+}
+
+/* Expose closed units to the pump.  The barrier puts the unit length /
+ * wrap marker in memory before the tail that makes them reachable. */
+static inline void _gpu_swq_set_tail(uint32_t tail) {
+    __asm__ volatile("" ::: "memory");
+    _gpu_swq_tail = tail;
+    _gpu_batch_buf = &_gpu_swq_buf[tail + 1u];
+}
+
+/* Copy closed units into the ring while it has room and publish once.
+ * Whole units only, so the published pointer always sits on a command
+ * boundary.  GPU_RING_RDPTR is read only when the known free space is
+ * insufficient, at most once per call.  Returns the words copied (0 when
+ * not even one batch fits).
+ * CONTRACT: interrupts masked (or interrupt context). */
+static __attribute__((noinline)) uint32_t _gpu_swq_pump_locked(uint32_t budget) {
+    uint32_t head = _gpu_swq_head;
+    const uint32_t tail = _gpu_swq_tail;
+    if (head == tail)
+        return 0;
+
+    uint32_t wr = _gpu_wrptr;
+    uint32_t free_bytes = (_gpu_known_rdptr - wr - 4u) & _gpu_ring_mask;
+    uint32_t copied = 0;
+    int polled = 0;
+    volatile uint32_t *const port = &GPU_RING_WRPTR;
+
+    /* Refill in batches: copy only when a batch of OF_GPU_QUEUE_PUMP_WORDS
+     * fits, or everything that is waiting does.  A ring kept within one
+     * batch of full never starves the GPU, and a wait loop then publishes
+     * once per batch instead of once per freed command. */
+    {
+        uint32_t waiting = _gpu_swq_closed_words - _gpu_swq_pumped_words;
+        uint32_t batch = waiting < OF_GPU_QUEUE_PUMP_WORDS ? waiting : OF_GPU_QUEUE_PUMP_WORDS;
+        if (free_bytes < (batch << 2)) {
+            uint32_t rdptr = GPU_RING_RDPTR;
+            _gpu_known_rdptr = rdptr;
+            _gpu_swq_stat.rdptr_polls++;
+            polled = 1;
+            free_bytes = (rdptr - wr - 4u) & _gpu_ring_mask;
+            if (free_bytes < (batch << 2))
+                return 0;
+        }
+    }
+
+    _gpu_swq_stat.pumps++;
+    do {
+        uint32_t len = _gpu_swq_buf[head];
+        if (len == _GPU_SWQ_WRAP) {
+            head = 0;
+            continue;
+        }
+        if (copied != 0u && copied + len > budget)
+            break;
+        uint32_t bytes = len << 2;
+        if (bytes > free_bytes) {
+            if (polled)
+                break;
+            uint32_t rdptr = GPU_RING_RDPTR;
+            _gpu_known_rdptr = rdptr;
+            _gpu_swq_stat.rdptr_polls++;
+            polled = 1;
+            free_bytes = (rdptr - wr - 4u) & _gpu_ring_mask;
+            if (bytes > free_bytes)
+                break;
+        }
+        /* Load four words before their MMIO stores to avoid load/use
+         * bubbles (same shape as the unqueued CPU-ring copy). */
+        const uint32_t *src = &_gpu_swq_buf[head + 1u];
+        uint32_t remaining = len;
+        while (remaining >= 16u) {
+            {
+                uint32_t w0 = src[0];
+                uint32_t w1 = src[1];
+                uint32_t w2 = src[2];
+                uint32_t w3 = src[3];
+                *port = w0;
+                *port = w1;
+                *port = w2;
+                *port = w3;
+            }
+            {
+                uint32_t w0 = src[4];
+                uint32_t w1 = src[5];
+                uint32_t w2 = src[6];
+                uint32_t w3 = src[7];
+                *port = w0;
+                *port = w1;
+                *port = w2;
+                *port = w3;
+            }
+            {
+                uint32_t w0 = src[8];
+                uint32_t w1 = src[9];
+                uint32_t w2 = src[10];
+                uint32_t w3 = src[11];
+                *port = w0;
+                *port = w1;
+                *port = w2;
+                *port = w3;
+            }
+            {
+                uint32_t w0 = src[12];
+                uint32_t w1 = src[13];
+                uint32_t w2 = src[14];
+                uint32_t w3 = src[15];
+                *port = w0;
+                *port = w1;
+                *port = w2;
+                *port = w3;
+            }
+            src += 16;
+            remaining -= 16u;
+        }
+        while (remaining >= 4u) {
+            uint32_t w0 = src[0];
+            uint32_t w1 = src[1];
+            uint32_t w2 = src[2];
+            uint32_t w3 = src[3];
+            *port = w0;
+            *port = w1;
+            *port = w2;
+            *port = w3;
+            src += 4;
+            remaining -= 4u;
+        }
+        while (remaining--)
+            *port = *src++;
+        head += 1u + len;
+        wr = (wr + bytes) & _gpu_ring_mask;
+        free_bytes -= bytes;
+        copied += len;
+    } while (head != tail);
+
+    _gpu_swq_head = head;
+    if (copied) {
+        _gpu_wrptr = wr;
+        _gpu_swq_pumped_words += copied;
+        /* The published pointer moves only after every word is in ring BRAM. */
+        GPU_CTRL = GPU_CTRL_CPU_RING_PUBLISH;
+        _gpu_swq_stat.publishes++;
+        if (free_bytes < _gpu_dbg_min_ring_free)
+            _gpu_dbg_min_ring_free = free_bytes;
+    }
+    return copied;
+}
+
+/* Close the open unit: from here on its words are the pump's.  What is
+ * left of its placed region stays reservable, less the next length slot. */
+static inline void _gpu_swq_close_locked(void) {
+    uint32_t n = _gpu_cmd_words;
+    if (n == 0u)
+        return;
+    if (_gpu_swq_room != 0u)
+        _gpu_swq_room--;
+    uint32_t tail = _gpu_swq_tail;
+    _gpu_swq_buf[tail] = n;
+    _gpu_cmd_words = 0;
+    _gpu_swq_closed_words += n;
+    _gpu_swq_stat.units++;
+    _gpu_swq_stat.words += n;
+    uint32_t waiting = _gpu_swq_closed_words - _gpu_swq_pumped_words;
+    if (waiting > _gpu_swq_stat.high_water)
+        _gpu_swq_stat.high_water = waiting;
+    _gpu_swq_set_tail(tail + 1u + n);
+}
+
+/* Restart the (empty) buffer at index 0.  The marker keeps the unit
+ * chain walkable from the old tail. */
+static inline void _gpu_swq_restart_locked(void) {
+    uint32_t tail = _gpu_swq_tail;
+    if (tail != 0u)
+        _gpu_swq_buf[tail] = _GPU_SWQ_WRAP;
+    _gpu_cmd_words = 0;
+    _gpu_swq_room = 0;
+    _gpu_swq_head = 0;
+    _gpu_swq_set_tail(0);
+}
+
+/* Find contiguous room for an open unit of `words` at the tail, wrapping
+ * if needed.  Returns 0 when the queue is full.  CONTRACT: open unit
+ * empty, masked.  On success the caller owns `words` of _gpu_swq_room. */
+static inline int _gpu_swq_place_locked(uint32_t words) {
+    uint32_t tail = _gpu_swq_tail;
+    uint32_t head = _gpu_swq_head;
+    uint32_t end = tail + 1u + words;       /* tail once this unit closes */
+
+    if (head > tail)                        /* wrapped: free space is [tail, head) */
+        return end < head;
+    if (end <= OF_GPU_QUEUE_WORDS - 1u)     /* linear: fits before the end */
+        return 1;
+    if (head == tail) {                     /* empty */
+        if (1u + words > OF_GPU_QUEUE_WORDS - 1u)
+            __builtin_trap();               /* can never fit (test-size queue) */
+        _gpu_swq_restart_locked();
+        return 1;
+    }
+    if (1u + words < head) {                /* wrap; keep tail < head strictly */
+        _gpu_swq_buf[tail] = _GPU_SWQ_WRAP;
+        _gpu_swq_room = 0;
+        _gpu_swq_set_tail(0);
+        return 1;
+    }
+    return 0;
+}
+
+/* Open a unit for a reservation of `words`: room for a whole
+ * OF_GPU_QUEUE_UNIT_WORDS when the queue has it, else just the
+ * reservation.  Leaves _gpu_swq_room for the reservations that follow. */
+static inline int _gpu_swq_open_locked(uint32_t words) {
+    uint32_t want = words < OF_GPU_QUEUE_UNIT_WORDS ? OF_GPU_QUEUE_UNIT_WORDS : words;
+    if (want != words && _gpu_swq_place_locked(want)) {
+        _gpu_swq_room = want - words;
+        return 1;
+    }
+    if (_gpu_swq_place_locked(words)) {
+        _gpu_swq_room = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* Same test without side effects (open unit taken as closed). */
+static inline int _gpu_swq_room_locked(uint32_t words) {
+    if (words <= _gpu_swq_room)
+        return 1;
+    uint32_t tail = _gpu_swq_tail;
+    uint32_t head = _gpu_swq_head;
+    uint32_t t = tail + (_gpu_cmd_words ? 1u + _gpu_cmd_words : 0u);
+    uint32_t end = t + 1u + words;
+
+    if (head > tail)
+        return end < head;
+    if (end <= OF_GPU_QUEUE_WORDS - 1u)
+        return 1;
+    if (head == t)
+        return 1u + words <= OF_GPU_QUEUE_WORDS - 1u;
+    return 1u + words < head;
+}
+
+/* A dropped ring word is unrecoverable: trap where fatal_trap can dump
+ * the GPU state.  Called from the blocking waits and once per flip, not
+ * per pump (the read costs an uncached MMIO access). */
+static inline void _gpu_swq_check_overflow(void) {
+    uint32_t status = GPU_STATUS;
+    if ((status & (GPU_STATUS_CPU_RING_MODE | GPU_STATUS_CPU_RING_OVERFLOW))
+        != GPU_STATUS_CPU_RING_MODE)
+        __builtin_trap();
+}
+
+/* Main thread, non-blocking: copy everything that fits right now.  Each
+ * masked section is bounded by OF_GPU_QUEUE_TICK_WORDS. */
+static inline void _gpu_swq_pump(void) {
+    OF_GPU_SUBMIT_PROFILE_BEGIN(1);
+    uint32_t total = 0;
+    for (;;) {
+        uint32_t irq = _gpu_irq_save();
+        uint32_t n = _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
+        int more = n != 0u && _gpu_swq_head != _gpu_swq_tail;
+        _gpu_irq_restore(irq);
+        total += n;
+        if (!more)
+            break;
+    }
+    OF_GPU_SUBMIT_PROFILE_END(1, total);
+    (void)total;
+}
+
+/* Ring and queue are both full: the one place emission still blocks. */
+static __attribute__((noinline)) void _gpu_swq_wait_space(uint32_t words) {
+    uint32_t spins = 0;
+    _gpu_swq_check_overflow();
+    for (;;) {
+        uint32_t irq = _gpu_irq_save();
+        _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
+        int placed = _gpu_swq_open_locked(words);
+        _gpu_irq_restore(irq);
+        if (placed)
+            break;
+        OF_GPU_WAIT_PROFILE_BEGIN(OF_GPU_WAIT_PROFILE_RING, spins == 0u);
+        OF_GPU_WAIT_HOOK();
+        if (++spins == 50000000u)
+            __builtin_trap();  /* GPU stopped draining: fatal_trap dumps its state */
+    }
+    OF_GPU_WAIT_PROFILE_END(OF_GPU_WAIT_PROFILE_RING, spins != 0u);
+    _gpu_dbg_ring_waits++;
+    _gpu_dbg_ring_spin_iters += spins;
+    _gpu_swq_stat.block_waits++;
+    _gpu_swq_stat.block_spins += spins;
+}
+
+/* The reservation does not fit the open unit: close it (whole commands,
+ * everything staged before this call), pump if a batch is due, and open
+ * the next unit.  Waits only when ring and queue are both full. */
+static inline void _gpu_swq_reserve_slow(uint32_t words) {
+    uint32_t irq = _gpu_irq_save();
+    int pump = 0;
+    if (_gpu_swq_tick_req) {
+        _gpu_swq_tick_req = 0;
+        if (_gpu_cmd_words != 0u) {
+            _gpu_swq_stat.tick_closes++;
+            pump = 1;
+        }
+    }
+    _gpu_swq_close_locked();
+    if ((int32_t)(_gpu_swq_closed_words - _gpu_swq_pump_mark) >= 0) {
+        _gpu_swq_pump_mark = _gpu_swq_closed_words + OF_GPU_QUEUE_PUMP_WORDS;
+        pump = 1;
+    }
+    if (pump)
+        _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
+    int placed = _gpu_swq_open_locked(words);
+    _gpu_irq_restore(irq);
+    if (__builtin_expect(!placed, 0))
+        _gpu_swq_wait_space(words);
+}
+
+/* Close the open unit and copy what fits (kick / flush / before a wait). */
+static inline void _gpu_swq_flush(void) {
+    if (_gpu_cmd_words != 0u) {
+        uint32_t irq = _gpu_irq_save();
+        _gpu_swq_stat.flush_closes++;
+        _gpu_swq_close_locked();
+        _gpu_irq_restore(irq);
+    }
+    _gpu_swq_pump();
+}
+
+#endif /* OF_GPU_SOFT_QUEUE */
 
 static uint32_t _gpu_state_valid;
 static uint32_t _gpu_state_fb_addr;
@@ -610,9 +1058,19 @@ static inline void _gpu_wait_transluc_idle(void) {
 }
 
 static inline uint32_t _gpu_ring_free_now(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    /* The timer pump moves both pointers: sample them as a pair. */
+    uint32_t irq = _gpu_irq_save();
+    uint32_t rdptr = GPU_RING_RDPTR;
+    _gpu_known_rdptr = rdptr;
+    uint32_t ring_free = (rdptr - _gpu_wrptr - 4) & _gpu_ring_mask;
+    _gpu_irq_restore(irq);
+    return ring_free;
+#else
     uint32_t rdptr = GPU_RING_RDPTR;
     _gpu_known_rdptr = rdptr;
     return (rdptr - _gpu_wrptr - 4) & _gpu_ring_mask;
+#endif
 }
 
 static inline uint32_t _gpu_ring_free_known(void) {
@@ -659,6 +1117,15 @@ static inline void _gpu_drain_cmd_writeback(uint32_t bytes) {
 }
 
 static inline void _gpu_flush_cmd_stream(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    if (_gpu_cpu_ring) {
+        /* Non-blocking: whatever does not fit the ring stays queued for
+         * the next pump (emit, wait, timer tick). */
+        _gpu_swq_flush();
+        _gpu_unflushed_sync = 0;
+        return;
+    }
+#endif
     if (_gpu_cmd_words == 0)
         return;
     if (_gpu_batch_buf == NULL)
@@ -860,6 +1327,15 @@ static inline int of_gpu_can_emit(uint32_t bytes) {
         return 0;
     if (bytes > (OF_GPU_RING_SIZE - 4u))
         return 0;
+#ifdef OF_GPU_SOFT_QUEUE
+    if (_gpu_cpu_ring) {
+        /* Emission blocks only when the queue has no room. */
+        uint32_t irq = _gpu_irq_save();
+        int room = _gpu_swq_room_locked((bytes + 3u) >> 2);
+        _gpu_irq_restore(irq);
+        return room;
+    }
+#endif
     return _gpu_ring_free_now() >= bytes;
 }
 
@@ -872,6 +1348,21 @@ static inline int of_gpu_try_reserve_bytes(uint32_t bytes,
                                            uint32_t spin_limit) {
     if (bytes > (OF_GPU_RING_SIZE - 4u))
         return 0;
+#ifdef OF_GPU_SOFT_QUEUE
+    if (_gpu_cpu_ring) {
+        for (;;) {
+            uint32_t irq = _gpu_irq_save();
+            _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
+            int room = _gpu_swq_room_locked((bytes + 3u) >> 2);
+            _gpu_irq_restore(irq);
+            if (room)
+                return 1;
+            if (spin_limit-- == 0u)
+                return 0;
+            OF_GPU_WAIT_HOOK();
+        }
+    }
+#endif
     uint32_t ring_free = _gpu_ring_free_now();
     _gpu_note_ring_free(ring_free);
     while (ring_free < bytes) {
@@ -884,6 +1375,34 @@ static inline int of_gpu_try_reserve_bytes(uint32_t bytes,
     return 1;
 }
 
+#ifdef OF_GPU_SOFT_QUEUE
+/* Everything but the queue fast path, out of line: hot emitters (often in
+ * the small fast-text region) carry one compare, one subtract and a call
+ * that is taken once per unit. */
+static __attribute__((noinline)) void _gpu_stream_reserve_words_slow(uint32_t words) {
+    if (words == 0)
+        return;
+    if (_gpu_batch_buf == NULL || words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
+        __builtin_trap();
+    if (_gpu_cpu_ring) {
+        _gpu_swq_reserve_slow(words);
+        return;
+    }
+    if (_gpu_cmd_words + words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
+        _gpu_flush_cmd_stream();
+    _gpu_ring_ensure(words * 4u);
+}
+
+static inline void _gpu_stream_reserve_words(uint32_t words) {
+    /* Queue fast path: carve the reservation out of the open unit.
+     * (_gpu_swq_room is zero unless the queue is in use.) */
+    if (__builtin_expect(words <= _gpu_swq_room, 1)) {
+        _gpu_swq_room -= words;
+        return;
+    }
+    _gpu_stream_reserve_words_slow(words);
+}
+#else
 static inline void _gpu_stream_reserve_words(uint32_t words) {
     if (words == 0)
         return;
@@ -893,6 +1412,7 @@ static inline void _gpu_stream_reserve_words(uint32_t words) {
         _gpu_flush_cmd_stream();
     _gpu_ring_ensure(words * 4u);
 }
+#endif
 
 /* Append one word to the staged SDRAM command stream.  Callers reserve
  * a whole command first so this helper never flushes in the middle of a
@@ -901,6 +1421,11 @@ static inline void _gpu_ring_write(uint32_t w) {
     if (_gpu_batch_buf == NULL || _gpu_cmd_words >= OF_GPU_COMMAND_STREAM_BATCH_WORDS)
         __builtin_trap();
     _gpu_batch_buf[_gpu_cmd_words++] = w;
+#ifdef OF_GPU_SOFT_QUEUE
+    /* Queue mode: _gpu_wrptr is the hardware ring pointer, moved by the pump. */
+    if (_gpu_cpu_ring)
+        return;
+#endif
     _gpu_wrptr = (_gpu_wrptr + 4) & _gpu_ring_mask;
 }
 
@@ -920,6 +1445,10 @@ static inline uint32_t *_gpu_ring_claim(void) {
 
 static inline void _gpu_ring_commit(uint32_t words) {
     _gpu_cmd_words += words;
+#ifdef OF_GPU_SOFT_QUEUE
+    if (_gpu_cpu_ring)
+        return;
+#endif
     _gpu_wrptr = (_gpu_wrptr + (words << 2)) & _gpu_ring_mask;
 }
 
@@ -942,6 +1471,19 @@ static inline void of_gpu_init(void) {
      * Pocket, so always initialize before touching GPU helpers or MMIO. */
     _gpu_base = of_get_caps()->gpu_base;
 
+#ifdef OF_GPU_SOFT_QUEUE
+    /* A timer pump registered by an earlier init must not see the reset
+     * half done; _gpu_cpu_ring = 0 parks it until the ring is selected. */
+    uint32_t swq_irq = _gpu_irq_save();
+    _gpu_cpu_ring = 0;
+    _gpu_swq_restart_locked();
+    _gpu_batch_buf = NULL;
+    _gpu_swq_closed_words = 0;
+    _gpu_swq_pumped_words = 0;
+    _gpu_swq_pump_mark = OF_GPU_QUEUE_PUMP_WORDS;
+    memset(&_gpu_swq_stat, 0, sizeof(_gpu_swq_stat));
+    _gpu_irq_restore(swq_irq);
+#endif
     _gpu_cpu_ring = 0;
     _gpu_wrptr = 0;
     _gpu_known_rdptr = 0;
@@ -1028,9 +1570,120 @@ static inline int of_gpu_use_cpu_ring(void) {
     uint32_t status = GPU_STATUS;
     if (!(status & GPU_STATUS_CPU_RING_CAP) || (status & GPU_STATUS_DMA_BUSY)) return 0;
     GPU_CTRL = GPU_CTRL_CPU_RING_SELECT;
+#ifdef OF_GPU_SOFT_QUEUE
+    {
+        /* From here _gpu_wrptr is the hardware ring pointer (0 after the
+         * ring reset, nothing staged) and staging moves to the queue. */
+        int cpu_ring = (GPU_STATUS & GPU_STATUS_CPU_RING_MODE) != 0;
+        uint32_t irq = _gpu_irq_save();
+        if (cpu_ring)
+            _gpu_swq_restart_locked();
+        _gpu_cpu_ring = cpu_ring;
+        _gpu_irq_restore(irq);
+    }
+#else
     _gpu_cpu_ring = (GPU_STATUS & GPU_STATUS_CPU_RING_MODE) != 0;
+#endif
     return _gpu_cpu_ring;
 }
+
+/* ---- Software queue: public entry points (no-ops without the queue) ---- */
+
+/* True when commands are staged through the software queue. */
+static inline int of_gpu_queue_active(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    return _gpu_cpu_ring;
+#else
+    return 0;
+#endif
+}
+
+/* Timer pump.  Register with of_timer_set_callback(fn, 1000) from a
+ * function that calls this; runs in interrupt context, bounded by
+ * OF_GPU_QUEUE_TICK_WORDS ring stores and one GPU_RING_RDPTR read. */
+static inline void of_gpu_queue_tick(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    if (!_gpu_cpu_ring)
+        return;
+    /* Interrupts are already off in the handler; the save keeps the call
+     * safe from thread context too. */
+    uint32_t irq = _gpu_irq_save();
+    if (_gpu_swq_head != _gpu_swq_tail) {
+        uint32_t n = _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
+        _gpu_swq_stat.tick_pumps++;
+        _gpu_swq_stat.tick_words += n;
+    }
+    /* Nothing left for the pump but commands in the open unit: have the
+     * next reservation close it rather than wait for a batch to fill. */
+    if (_gpu_swq_head == _gpu_swq_tail && _gpu_cmd_words != 0u) {
+        _gpu_swq_tick_req = 1;
+        _gpu_swq_room = 0;
+    }
+    _gpu_irq_restore(irq);
+#endif
+}
+
+/* Blocking drain: returns once every staged command is in the ring and
+ * published.  Call it before anything outside this header waits for a
+ * GPU fence or flip (of_video_acquire_next, a kernel CPU flip) -- those
+ * waits do not pump.  Bounded like of_gpu_wait. */
+static inline void of_gpu_queue_drain(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    if (!_gpu_cpu_ring)
+        return;
+    uint32_t spins = 0;
+    for (;;) {
+        uint32_t irq = _gpu_irq_save();
+        if (_gpu_cmd_words != 0u) {
+            _gpu_swq_stat.flush_closes++;
+            _gpu_swq_close_locked();
+        }
+        _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
+        int empty = _gpu_swq_head == _gpu_swq_tail;
+        _gpu_irq_restore(irq);
+        if (empty)
+            break;
+        OF_GPU_WAIT_HOOK();
+        if (++spins == 50000000u)
+            __builtin_trap();  /* GPU stopped draining: fatal_trap dumps its state */
+    }
+    _gpu_unflushed_sync = 0;
+    if (spins) {
+        _gpu_swq_stat.drain_waits++;
+        _gpu_swq_stat.drain_spins += spins;
+    }
+    _gpu_swq_check_overflow();
+#endif
+}
+
+#ifdef OF_GPU_SOFT_QUEUE
+/* Copy the queue counters; returns 1 when the queue is active.  The
+ * counters restart when `reset` is set (high_water restarts from the
+ * current depth). */
+static inline int of_gpu_queue_stats(of_gpu_queue_stats_t *out, int reset) {
+    uint32_t irq = _gpu_irq_save();
+    if (out)
+        *out = _gpu_swq_stat;
+    if (reset) {
+        memset(&_gpu_swq_stat, 0, sizeof(_gpu_swq_stat));
+        _gpu_swq_stat.high_water = _gpu_swq_closed_words - _gpu_swq_pumped_words;
+    }
+    _gpu_irq_restore(irq);
+    return _gpu_cpu_ring;
+}
+#else
+typedef struct {
+    uint32_t high_water, units, words, pumps, publishes, rdptr_polls;
+    uint32_t tick_pumps, tick_words, block_waits, block_spins;
+    uint32_t drain_waits, drain_spins, flush_closes, tick_closes;
+} of_gpu_queue_stats_t;
+static inline int of_gpu_queue_stats(of_gpu_queue_stats_t *out, int reset) {
+    (void)reset;
+    if (out)
+        memset(out, 0, sizeof(*out));
+    return 0;
+}
+#endif
 
 /* Upload a palookup table to slot N in SDRAM.  The GPU reads palookup
  * bytes through gpu_tex_cache port B; this helper writes the table
@@ -1119,6 +1772,21 @@ static inline void of_gpu_translucency_upload(const uint8_t *table, uint32_t siz
 #endif
 
 static inline void of_gpu_kick(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    if (_gpu_cpu_ring) {
+        /* Advisory, as without the queue: act only when a batch is
+         * waiting or a fence/flip token is staged.  Engines kick per
+         * surface; shorter runs are closed by size, by the next wait or
+         * at the timer tick's request. */
+        uint32_t waiting = _gpu_cmd_words +
+            (_gpu_swq_closed_words - _gpu_swq_pumped_words);
+        if (waiting >= OF_GPU_QUEUE_PUMP_WORDS || _gpu_unflushed_sync) {
+            _gpu_swq_flush();
+            _gpu_unflushed_sync = 0;
+        }
+        return;
+    }
+#endif
     if (_gpu_cmd_words >= OF_GPU_KICK_MIN_WORDS || _gpu_unflushed_sync)
         _gpu_flush_cmd_stream();
 }
@@ -1160,6 +1828,12 @@ static inline uint32_t of_gpu_flip_to(int idx) {
     _gpu_ring_write((uint32_t)idx & 0x3u);
     _gpu_ring_write(token);
     _gpu_unflushed_sync = 1;
+#ifdef OF_GPU_SOFT_QUEUE
+    /* Once per frame: the ring-overflow trap the unqueued path runs at
+     * every publish. */
+    if (_gpu_cpu_ring)
+        _gpu_swq_check_overflow();
+#endif
     return token;
 }
 
@@ -1170,7 +1844,17 @@ static inline uint32_t of_gpu_submit(void) {
 }
 
 static inline int of_gpu_fence_reached(uint32_t token) {
+#ifdef OF_GPU_SOFT_QUEUE
+    if ((int32_t)(GPU_FENCE_REACHED - token) >= 0)
+        return 1;
+    /* The fence itself may still be queued: every poll pumps, so a
+     * "stage token, kick, poll" loop terminates without the timer. */
+    if (_gpu_cpu_ring && (_gpu_cmd_words != 0u || _gpu_swq_head != _gpu_swq_tail))
+        _gpu_swq_flush();
+    return 0;
+#else
     return (int32_t)(GPU_FENCE_REACHED - token) >= 0;
+#endif
 }
 
 static inline void of_gpu_wait(uint32_t token) {
@@ -1190,6 +1874,10 @@ static inline void of_gpu_wait(uint32_t token) {
      * that normal fence completions always beat it, tight enough that
      * a genuine hang surfaces quickly. */
     uint32_t spins = 50000000u;
+#ifdef OF_GPU_SOFT_QUEUE
+    if (_gpu_cpu_ring)
+        _gpu_swq_check_overflow();
+#endif
     while (!of_gpu_fence_reached(token)) {
         OF_GPU_WAIT_PROFILE_BEGIN(OF_GPU_WAIT_PROFILE_FENCE, spins == 50000000u);
         OF_GPU_WAIT_HOOK();
@@ -2391,8 +3079,7 @@ static inline void of_gpu_submit_command_stream_batch(const uint32_t *words,
     for (int i = 0; i < word_count; i++)
         _gpu_batch_buf[_gpu_cmd_words + (uint32_t)i] = words[i];
 
-    _gpu_cmd_words += stream_words;
-    _gpu_wrptr = (_gpu_wrptr + stream_words * 4u) & _gpu_ring_mask;
+    _gpu_ring_commit(stream_words);
     _gpu_state_valid = 0;
     _gpu_span_hdr_valid = 0;
     _gpu_flush_cmd_stream();
@@ -2462,6 +3149,24 @@ static inline int      of_gpu_use_cpu_ring(void)                          { retu
 static inline void     of_gpu_shutdown(void)                              {}
 static inline void     of_gpu_kick(void)                                  {}
 static inline void     of_gpu_kick_now(void)                              {}
+typedef struct {
+    uint32_t high_water, units, words, pumps, publishes, rdptr_polls;
+    uint32_t tick_pumps, tick_words, block_waits, block_spins;
+    uint32_t drain_waits, drain_spins, flush_closes, tick_closes;
+} of_gpu_queue_stats_t;
+static inline int      of_gpu_queue_active(void)                          { return 0; }
+static inline void     of_gpu_queue_tick(void)                            {}
+static inline void     of_gpu_queue_drain(void)                           {}
+static inline int      of_gpu_queue_stats(of_gpu_queue_stats_t *o, int r) {
+    (void)r;
+    if (o) {
+        o->high_water = o->units = o->words = o->pumps = o->publishes = 0;
+        o->rdptr_polls = o->tick_pumps = o->tick_words = 0;
+        o->block_waits = o->block_spins = o->drain_waits = o->drain_spins = 0;
+        o->flush_closes = o->tick_closes = 0;
+    }
+    return 0;
+}
 static inline void     of_gpu_set_tri_state(const of_gpu_tri_state_t *s)  { (void)s; }
 static inline void     of_gpu_draw_vert_tri(const int16_t x[3], const int16_t y[3],
                                             const int32_t s[3], const int32_t t[3],
