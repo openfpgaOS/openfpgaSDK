@@ -9,8 +9,8 @@
             "description": "openfpgaOS 3D / hardware-triangle demos",
             "author": "ThinkElastic",
             "url": "",
-            "version": "0.9.10",
-            "date_release": "2026-12-10"
+            "version": "1.0.0",
+            "date_release": "2026-12-12"
         },
         "framework": {
             "target_product": "Analogue Pocket",

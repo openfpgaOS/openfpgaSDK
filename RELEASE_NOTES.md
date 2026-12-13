@@ -1,77 +1,82 @@
-# openfpgaOS SDK for Analogue Pocket v0.9.10
+# openfpgaOS SDK for Analogue Pocket v1.0.0
 
-This release changes the os30 image and fixes the HUD of the `triangles`
-demo. The standard os30 is now the Half-Life profile at 95 MHz, the image the
-Half-Life port is built and tested on. The kernel, os20, os25, the loader and
-`ap_core.sof` are the same files as in 0.9.9.
+This release makes every Pocket image faster and timing-clean at 95 MHz.
+It ships OS 1.0.0 and openfpgaOS core 1.0.0. All three images (os20, os25
+and os30) now carry the optimized CPU/GPU profile and a cached audio mixer,
+and all three pass every timing check. The kernel counts displayed frames
+correctly and lets apps mark sound effects for the mixer's read-ahead cache.
 
-Extract `openfpgaOS-SDK-v0.9.10.zip` to the SD-card root and merge the
+Extract `openfpgaOS-SDK-v1.0.0.zip` to the SD-card root and merge the
 folders. Install the whole ZIP: the kernel and the images belong together.
 Each image carries the boot code from the same firmware build as `os.bin`, so
-don't mix them with files from an older SDK.
+don't mix them with files from an older SDK. Rebuild or reinstall each game
+with its 1.0 release; older game ELFs still run on this kernel.
 
 ## Changes
 
-- **os30 is the Half-Life profile.** `runtime/pocket/os30.rbf_r` adds the
-  Half-Life GPU extensions: alpha test and blending, fog, polygon offset,
-  wide geometry, indexed vertex fetch and the extended fragment pipeline, plus
-  faster file loading (CRAM0 burst reads). It keeps hardware vertex
-  triangles (`OF_HW_GPU_VERT_TRI`), truecolor spans, perspective span groups
-  in truecolor, the clip-space vertex cache and the hardware mixer.
-- **What os30 no longer has.** The texel*C+D colour combiner
-  (`OF_HW_GPU_COMBINE`), the N64-style VI output filter, depth prefetch and
-  early-Z capture, spans that write 8-bit pixels (every span writes RGB565),
-  the 0x4B colour-index triangle and texture mirroring. Gate on
-  `of_has_feature()` as always; code that assumed these on os30 needs an
-  update.
-- **Affected titles.** Quake2 and SM64 (os30 only) and Quake's os30 menu
-  entry relied on parts of the previous os30; they are being updated for this
-  image. Until then, keep their 0.9.9 runtime.
-- **The `openfpgaOS3D` demo core needs no change.** Its `triangles` demo
-  uses only features this image keeps: the 0x4A surface state with the 0x4E
-  RGB565 vertex triangle (`OF_HW_GPU_VERT_TRI` and `OF_HW_GPU_VCOLOR`),
-  perspective, the z-buffer and fast texture memory. In a simulator model of
-  this image it renders the same pixels as on a model of the previous os30.
-  Without the VI filter its picture on the LCD is sharper.
-- **`triangles` HUD fix.** The HUD text now updates. The demo re-uploaded the
-  HUD texture without flushing the GPU texture cache, so on cores with fast
-  texture memory (every os30 so far) the HUD kept the text of its first frame.
-  The B, R and T glyphs are also fixed.
-- The previous os30 can still be built from openfpgaOS with
-  `make build VARIANT=os30 OS30_CLASSIC=1`; it is not shipped.
+- **Optimized CPU and GPU on every image.** os20 and os25 use per-CPU timing
+  changes to the VexiiRiscv core plus GPU write-queue and texture timing
+  work; os30 adds two-word blend reads, M10K texture queues, masked GPU
+  bursts and the depth sampling changes. The feature set of each image is
+  unchanged: gate on `of_has_feature()` as before.
+- **Cached audio mixer.** Each voice keeps one 32-byte line of PCM for
+  samples marked immutable, so many simultaneous notes or effects read SDRAM
+  far less often. The boot SoundFont (`bank.ofsf`) is marked automatically,
+  so MIDI uses the cache with no app changes. All 32 voices, interpolation,
+  ramps, loops and groups are unchanged.
+- **New mixer calls.** `of_mixer_publish_immutable_pcm()` and
+  `of_mixer_alloc_immutable_for_group_h()` let a game put its own long-lived
+  sound effects in the cache. On older kernels both fall back to the plain
+  path. Streams and live-updated PCM must keep using the ordinary allocator.
+  See the Audio Mixer section of the README.
+- **Faster stereo streams.** The stream producer copies aligned sample pairs
+  directly: 5 instructions per aligned pair and 8 per halfword-aligned pair,
+  down from 12.
+- **Frame accounting.** The video HAL now counts a displayed buffer when its
+  successor is already queued, credits a poll before a delayed interrupt
+  once and publishes CPU flip metadata atomically. An FPS counter that reads
+  the OS presentation count can show a higher number with no change in the
+  frames actually drawn.
+- **Version 1.0.0.** `of_get_version()` and `of_get_caps()->os_version`
+  report 1.0.0. Checks such as `of_get_version() >= OF_VERSION(0,9,1)` keep
+  working.
+- **MiSTer is unchanged.** The MiSTer core and its `os.bin` are the SDK
+  0.9.10 files.
 
 ## Timing
 
 | Image | Seed | Setup at 95 MHz | Worst hold |
 | --- | ---: | ---: | ---: |
-| os20 | 33 | -0.024 ns | +0.023 ns |
-| os25 | 9 | +0.065 ns | +0.061 ns |
-| os30 | 36 | +0.007 ns | +0.098 ns |
+| os20 | 77 | +0.028 ns | +0.025 ns |
+| os25 | 14 | +0.115 ns | +0.025 ns |
+| os30 | 46 | +0.070 ns | +0.021 ns |
 
-os20 misses by 24 ps on one path inside its dual-issue CPU, at the slow
-85 °C corner only. os30 uses 17,955 of 18,480 ALMs and 299 of 308 RAM blocks;
-1 of 40 seeds closes at 95 MHz.
+Every setup, hold, recovery, removal and minimum pulse width check passes at
+every corner (128 checks for os20 and os25, 144 for os30). The seeds came
+from sweeps of 77 os20, 2 os25 and 22 os30 placements with this profile.
 
 ## Release validation
 
-- os30 is built from openfpgaOS 0d04f03 (core 0.9.7). Its boot code comes
-  from a firmware rebuild that reproduces this `os.bin` byte for byte; the
-  same seed with the Half-Life port's older boot code gives identical timing.
-- The os30 GPU acceptance suite with this image's options: 110 pass, and the
-  58 failures are exactly the listed cases that use the features above.
-- The Half-Life port qualifies on this profile: RTL pixel tests (1,203
-  triangle cases, 7.86 million fragment-math cases) and a 103-map simulated
-  campaign.
-- **Not yet run on a Pocket** with this kernel; the Half-Life image with the
-  0.9.7 kernel has been played on hardware.
+- The images are built from openfpgaOS 07c39cc (core 1.0.0) with
+  `make build VARIANT=<v> <V>_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4`. The
+  generated projects match the fits assignment for assignment.
+- The OS 1.0.0 link keeps the boot code of the build before the version
+  change byte for byte (`firmware.mif` 6d770f95), and that build reproduces
+  the tested kernel exactly.
+- Mixer, stream, presentation and memory-contention host and RTL tests pass;
+  simulated audio output matches the uncached mixer frame for frame.
+- **Not yet run on a Pocket** with this exact kernel and these seeds. A test
+  card runs the kernel built just before the version change with os25 seed
+  14 and earlier os20 and os30 seeds of this profile.
 - Every runtime manifest checksum matches.
 
 ## Runtime identity
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `os.bin` | `56ba596b877cc28a249e41cacb3f5ee01a637217ea8a0c6e1fc3394916c94dd7` |
-| `os20.rbf_r` | `05c9daceea2c9ae586d6fdfdb90ce6dc8c2fca777a546158458f27ff95366a7f` |
-| `os25.rbf_r` | `880bcb64b88e99123be07565e0cda9a1bec8c8ccb66e0658770591a92a393c80` |
-| `os30.rbf_r` | `97e8560c619dcf3c8800841b61f8d032ea022a10d8c6b315519d112fcb933523` |
+| `os.bin` | `519242ad52fdfd696f4dfc962d204dceea579a077f426ae3dbca7d55abfb8e59` |
+| `os20.rbf_r` | `687b3765ecb3e080c69f5a28b8ded272d7a9a4f41bc8e608e30424d09fab95e9` |
+| `os25.rbf_r` | `e311f5501df325c598926ce07fd13fbefeb18fb77f1599f2520b2afb0c9e4c28` |
+| `os30.rbf_r` | `4c55f9c3fe5076ea813d864a899356ff1fc9f8da19bfebb17f20b545a1dffb18` |
 | `loader.bin` | `fc1f8d37eb0fb322006b4428f0b59d2801c9b74978bd3f24103f5f9bbfca3c99` |
+| `ap_core.sof` | `6ee31bd8c9c6c406c06652f4940cfb60ba1e4fc20abd5c3b12a2f5a2385a3364` |

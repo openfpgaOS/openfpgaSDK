@@ -162,6 +162,11 @@ volume ramps, loops, pan. Sample memory is plain `malloc` SDRAM —
 - Hot paths: `of_mixer_set_voice_h(h, rate, vol_l, vol_r)` updates a
   tracker voice in one call; `of_mixer_set_volume_ramp_h()` for clickless
   fades; `of_mixer_retrigger_h()` to restart without realloc.
+- Long-lived SFX that never change after loading: publish once with
+  `of_mixer_publish_immutable_pcm()` and play via
+  `of_mixer_alloc_immutable_for_group_h()` so the mixer's read-ahead cache
+  serves them (big SDRAM saving with many voices). Never for streams, rings
+  or PCM you edit while it plays. Older kernels fall back transparently.
 
 ### Music — pick one of three patterns
 

@@ -369,6 +369,23 @@ of_mixer_stop_all();                                 // Stop all voices
 int active = of_mixer_voice_active(voice);           // 1 if playing, 0 if done
 ```
 
+**Immutable samples.** Sound effects that never change after loading can
+use the mixer's read-ahead cache, which cuts SDRAM traffic when many voices
+play. Publish the decoded PCM once, then play it through the immutable
+allocator:
+
+```c
+const uint8_t *cached = of_mixer_publish_immutable_pcm((const uint8_t *)pcm, count);
+of_mixer_handle_t h = of_mixer_alloc_immutable_for_group_h(
+        OF_MIXER_GROUP_SFX, cached, count, rate, pri, vol);
+```
+
+Keep the original pointer for `free()` and leave the samples unchanged until
+every voice playing them stops. Streams, rings and live-updated PCM must use
+the ordinary allocator. On older kernels both calls fall back to the plain
+path, so the same `.elf` still runs. The boot SoundFont (`bank.ofsf`) is
+published automatically, so MIDI notes use the cache without app changes.
+
 `of_mixer_pump()` is a compatibility no-op on current firmware. The
 `of_mixer_set_bidi()` and `of_mixer_set_filter()` entry points remain
 for older source compatibility, but current hardware ignores them.
@@ -838,21 +855,21 @@ from `of_get_caps()->cpu_freq_hz` and must not assume 100 MHz.
 
 | Bundled image | Seed | Setup at 95 MHz | Worst hold |
 | --- | ---: | ---: | ---: |
-| os20 | 33 | −0.024 ns | +0.023 ns |
-| os25 | 9 | +0.065 ns | +0.061 ns |
-| os30 | 36 | +0.007 ns | +0.098 ns |
+| os20 | 77 | +0.028 ns | +0.025 ns |
+| os25 | 14 | +0.115 ns | +0.025 ns |
+| os30 | 46 | +0.070 ns | +0.021 ns |
 
-os25 and os30 close timing (os30 is the Half-Life profile; 1 of 40 seeds
-closes). os20 misses by 24 ps on one path inside its
-dual-issue CPU, at the slow 85 °C corner only. `runtime/MANIFEST` records the
-exact images. The SDK's `ap_core.sof` (used by `make debug`) is the os25 fit.
+All three close timing at every corner. Each is the optimized CPU/GPU
+profile with the cached audio mixer, and os30 is the Half-Life profile.
+`runtime/MANIFEST` records the exact images. The SDK's `ap_core.sof` (used
+by `make debug`) is the os25 fit.
 
 **Kernel and bitstream belong together.** Each image carries the boot code
 from the same firmware build as the bundled `os.bin`, so don't pair this
 `os.bin` with an older `.rbf_r`, or an older `os.bin` with these images. The
-kernel reports API 0.9.1, which tells applications that the mixer divides the
-final mix by 4 instead of 16 (`of_get_version() >= OF_VERSION(0,9,1)`); all
-three images are built with that mixer.
+kernel reports API 1.0.0. Since 0.9.1 the mixer divides the final mix by 4
+instead of 16 (`of_get_version() >= OF_VERSION(0,9,1)`); all three images are
+built with that mixer.
 
 The os25 image omits the GPU command-upload DMA engine: `of_gpu_init()`
 selects direct CPU uploads when the GPU status register advertises them, and
@@ -874,7 +891,7 @@ the running bitstream, so it always exercises os25.
 
 | Capability | **os20** (2D) | **os25** (default — 2.5D) | **os30** (3D) |
 |---|:---:|:---:|:---:|
-| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D, Quake | Half-Life, `triangles` (Quake2, SM64 being updated) |
+| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D, Quake | Half-Life, Quake2, SM64, `triangles` |
 | Baseline affine spans | ✓ | ✓ | ✓ |
 | Colormaps, translucency table | ✓ | ✓ | — |
 | Truecolor RGB565 spans (`OF_HW_GPU_TRUECOLOR`) | — | — | ✓ (every span writes RGB565) |
@@ -885,6 +902,7 @@ the running bitstream, so it always exercises os25.
 | texel*C+D colour combiner (`OF_HW_GPU_COMBINE`) | — | — | — |
 | Half-Life fragment pipeline (alpha test/blend, fog, polygon offset, wide geometry, indexed fetch) | — | — | ✓ |
 | HW audio mixer (32 voices) | ✓ | ✓ | ✓ |
+| Read-ahead cache for immutable mixer PCM | ✓ | ✓ | ✓ |
 | Analogizer / SNAC, 4-player input | ✓ | ✓ | — |
 | Mixer API, MIDI, save slots, file I/O, video, input | ✓ | ✓ | ✓ |
 
@@ -908,10 +926,11 @@ os30 image. It runs on the `openfpgaOS3D` demo core, which has its own
 `openfpgaos3d` platform so the Pocket loads the os30 bitstream for it; `make
 package CORE=sdk` bundles both cores.
 
-To rebuild a variant from source in the
+To rebuild a bundled image from source in the
 [openfpgaOS](https://github.com/openfpgaOS/openfpgaOS) repo:
-`make build VARIANT=os20` (default `os25`); each variant stores its own fitter
-seed under `seeds/<variant>.seed`. The RISC-V bootloader is baked into each
+`make build VARIANT=os25 OS25_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4` (likewise
+`os20`/`OS20_OPTIMIZED` and `os30`/`OS30_OPTIMIZED`); each profile stores its
+fitter seed under `seeds/`, for these `seeds/<variant>-optimized-audio.seed`. The RISC-V bootloader is baked into each
 `.rbf` and must come from the same firmware build as `os.bin`.
 
 ---
