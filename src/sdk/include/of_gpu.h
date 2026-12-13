@@ -271,6 +271,13 @@ typedef struct {
 #define OF_GPU_PARAM_TRI_WORDS 36u
 #define OF_GPU_PARAM_TRI_RECS_WORDS 16u
 
+/* Software command queue modes (of_gpu_queue_set_mode; see "Run-time
+ * modes" under the software command queue).  Plain constants, usable in
+ * any build: without OF_GPU_SOFT_QUEUE the mode calls are no-ops. */
+#define OF_GPU_QUEUE_OFF   0
+#define OF_GPU_QUEUE_ON    1
+#define OF_GPU_QUEUE_AUTO  2
+
 /* ================================================================
  * MMIO Registers
  * ================================================================ */
@@ -596,6 +603,83 @@ static uint32_t  _gpu_dbg_min_ring_free;
 
 #define _GPU_SWQ_WRAP (~0u)
 
+/* ----------------------------------------------------------------
+ * Run-time modes (opt-in: define OF_GPU_QUEUE_MODE before inclusion)
+ *
+ * Without OF_GPU_QUEUE_MODE the queue is fixed ON whenever the CPU ring
+ * is selected and none of the code below exists.  Defining it to
+ * OF_GPU_QUEUE_ON, OF_GPU_QUEUE_OFF or OF_GPU_QUEUE_AUTO compiles in a
+ * switch between the queue and direct ring writes (exactly the unqueued
+ * CPU-ring transport) and starts in that mode; of_gpu_queue_set_mode()
+ * changes it at run time.
+ *
+ * Switch point.  The state changes only inside of_gpu_queue_frame(),
+ * which the application calls once per frame in place of
+ * of_gpu_queue_drain() before of_video_acquire_next().  There every
+ * staged command is already in the ring and published (queue drained,
+ * or the direct staging buffer flushed), so the next command goes to
+ * the ring after all earlier ones whichever path stages it: no command
+ * is lost or reordered, and fences and flips keep their meaning.  Never
+ * mid-frame.
+ *
+ * AUTO policy.  Decided every OF_GPU_QUEUE_AUTO_FRAMES frames (a window)
+ * from counters the transports keep anyway:
+ *   - OFF: _gpu_ring_ensure() counts its spins on GPU_RING_RDPTR, the time
+ *     the queue would win.  At OF_GPU_QUEUE_AUTO_SPIN_CYCLES CPU cycles a
+ *     spin (one uncached register read) that is an estimated wait per
+ *     frame; OFF turns ON after OF_GPU_QUEUE_AUTO_ON_WINDOWS consecutive
+ *     windows at or above OF_GPU_QUEUE_AUTO_ON_US.  No timer is needed.
+ *   - ON: of_gpu_queue_tick() (1 kHz, registered while the queue is on)
+ *     samples whether commands are still waiting after its pump because
+ *     the ring had no room for them -- the only condition under which
+ *     direct writes would have blocked.  ON turns OFF after
+ *     OF_GPU_QUEUE_AUTO_OFF_WINDOWS consecutive windows in which fewer
+ *     than OF_GPU_QUEUE_AUTO_OFF_PERMILLE of the samples hit.
+ * The thresholds differ on purpose (hysteresis): the queue goes on only
+ * for waits it clearly wins back, and off only when the ring never fills.
+ * AUTO starts OFF.  of_gpu_queue_frame() returns the new state; the
+ * application registers the tick while it is 1 and stops it while it is 0
+ * (or leaves it registered: off, the tick returns at once).
+ * ---------------------------------------------------------------- */
+#ifdef OF_GPU_QUEUE_MODE
+#define _GPU_SWQ_SWITCH 1
+#ifndef OF_GPU_QUEUE_AUTO_FRAMES
+#define OF_GPU_QUEUE_AUTO_FRAMES       8u     /* frames per decision window */
+#endif
+#ifndef OF_GPU_QUEUE_AUTO_SPIN_CYCLES
+#define OF_GPU_QUEUE_AUTO_SPIN_CYCLES  20u    /* CPU cycles per ring-space spin */
+#endif
+#ifndef OF_GPU_QUEUE_AUTO_ON_US
+#define OF_GPU_QUEUE_AUTO_ON_US        500u   /* OFF -> ON: est. ring wait per frame */
+#endif
+#ifndef OF_GPU_QUEUE_AUTO_ON_WINDOWS
+#define OF_GPU_QUEUE_AUTO_ON_WINDOWS   2u
+#endif
+#ifndef OF_GPU_QUEUE_AUTO_OFF_PERMILLE
+#define OF_GPU_QUEUE_AUTO_OFF_PERMILLE 5u     /* ON -> OFF: ring-full samples < 0.5% */
+#endif
+#ifndef OF_GPU_QUEUE_AUTO_OFF_WINDOWS
+#define OF_GPU_QUEUE_AUTO_OFF_WINDOWS  4u
+#endif
+/* The queue is staging (it implies _gpu_cpu_ring). */
+static int _gpu_swq_on;
+static int _gpu_swq_mode = OF_GPU_QUEUE_MODE;
+/* The last pump stopped because the ring had no room (queue mode). */
+static uint32_t _gpu_swq_ring_full;
+/* Current decision window: ring-space spins (main thread, direct mode)
+ * and tick samples (interrupt, queue mode). */
+static uint32_t _gpu_swq_win_spins;
+static volatile uint32_t _gpu_swq_win_ticks;
+static volatile uint32_t _gpu_swq_win_hits;
+static uint32_t _gpu_swq_win_frames;
+static uint32_t _gpu_swq_streak;
+#define _GPU_SWQ_ACTIVE _gpu_swq_on
+#define _GPU_SWQ_NOTE_FULL(v) (_gpu_swq_ring_full = (v))
+#else
+#define _GPU_SWQ_ACTIVE _gpu_cpu_ring
+#define _GPU_SWQ_NOTE_FULL(v) ((void)0)
+#endif
+
 typedef struct {
     uint32_t high_water;    /* most words waiting in the queue (closed units) */
     uint32_t units;         /* units closed (handed to the pump) */
@@ -611,6 +695,15 @@ typedef struct {
     uint32_t drain_spins;
     uint32_t flush_closes;  /* units closed by a kick, flush or wait */
     uint32_t tick_closes;   /* units closed early at the timer tick's request */
+#ifdef _GPU_SWQ_SWITCH
+    uint32_t switches_on;   /* OFF -> ON at of_gpu_queue_frame() */
+    uint32_t switches_off;  /* ON -> OFF */
+    uint32_t frames_on;     /* of_gpu_queue_frame() calls ending a frame with the queue ON */
+    uint32_t frames_off;    /* ... with the queue OFF (direct ring writes) */
+    uint32_t ticks;         /* tick samples while ON */
+    uint32_t full_ticks;    /* of those, commands waiting on a full ring */
+    uint32_t off_spins;     /* ring-space spins while OFF (direct writes) */
+#endif
 } of_gpu_queue_stats_t;
 
 static uint32_t _gpu_swq_buf[OF_GPU_QUEUE_WORDS]
@@ -684,10 +777,13 @@ static __attribute__((noinline)) uint32_t _gpu_swq_pump_locked(uint32_t budget) 
             _gpu_swq_stat.rdptr_polls++;
             polled = 1;
             free_bytes = (rdptr - wr - 4u) & _gpu_ring_mask;
-            if (free_bytes < (batch << 2))
+            if (free_bytes < (batch << 2)) {
+                _GPU_SWQ_NOTE_FULL(1);
                 return 0;
+            }
         }
     }
+    _GPU_SWQ_NOTE_FULL(0);
 
     _gpu_swq_stat.pumps++;
     do {
@@ -700,15 +796,19 @@ static __attribute__((noinline)) uint32_t _gpu_swq_pump_locked(uint32_t budget) 
             break;
         uint32_t bytes = len << 2;
         if (bytes > free_bytes) {
-            if (polled)
+            if (polled) {
+                _GPU_SWQ_NOTE_FULL(1);
                 break;
+            }
             uint32_t rdptr = GPU_RING_RDPTR;
             _gpu_known_rdptr = rdptr;
             _gpu_swq_stat.rdptr_polls++;
             polled = 1;
             free_bytes = (rdptr - wr - 4u) & _gpu_ring_mask;
-            if (bytes > free_bytes)
+            if (bytes > free_bytes) {
+                _GPU_SWQ_NOTE_FULL(1);
                 break;
+            }
         }
         /* Load four words before their MMIO stores to avoid load/use
          * bubbles (same shape as the unqueued CPU-ring copy). */
@@ -1118,7 +1218,7 @@ static inline void _gpu_drain_cmd_writeback(uint32_t bytes) {
 
 static inline void _gpu_flush_cmd_stream(void) {
 #ifdef OF_GPU_SOFT_QUEUE
-    if (_gpu_cpu_ring) {
+    if (_GPU_SWQ_ACTIVE) {
         /* Non-blocking: whatever does not fit the ring stays queued for
          * the next pump (emit, wait, timer tick). */
         _gpu_swq_flush();
@@ -1288,6 +1388,10 @@ static inline void _gpu_ring_ensure(uint32_t bytes) {
             if (++ring_spins == 50000000u)
                 __builtin_trap();  /* → fatal_trap dumps GPU state */
         } while (1);
+#ifdef _GPU_SWQ_SWITCH
+        _gpu_swq_win_spins += ring_spins;   /* the time the queue would win */
+        _gpu_swq_stat.off_spins += ring_spins;
+#endif
         OF_GPU_WAIT_PROFILE_END(OF_GPU_WAIT_PROFILE_RING, ring_spins != 0u);
         _gpu_dbg_ring_waits++;
         _gpu_dbg_ring_spin_iters += ring_spins;
@@ -1328,7 +1432,7 @@ static inline int of_gpu_can_emit(uint32_t bytes) {
     if (bytes > (OF_GPU_RING_SIZE - 4u))
         return 0;
 #ifdef OF_GPU_SOFT_QUEUE
-    if (_gpu_cpu_ring) {
+    if (_GPU_SWQ_ACTIVE) {
         /* Emission blocks only when the queue has no room. */
         uint32_t irq = _gpu_irq_save();
         int room = _gpu_swq_room_locked((bytes + 3u) >> 2);
@@ -1349,7 +1453,7 @@ static inline int of_gpu_try_reserve_bytes(uint32_t bytes,
     if (bytes > (OF_GPU_RING_SIZE - 4u))
         return 0;
 #ifdef OF_GPU_SOFT_QUEUE
-    if (_gpu_cpu_ring) {
+    if (_GPU_SWQ_ACTIVE) {
         for (;;) {
             uint32_t irq = _gpu_irq_save();
             _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
@@ -1384,18 +1488,33 @@ static __attribute__((noinline)) void _gpu_stream_reserve_words_slow(uint32_t wo
         return;
     if (_gpu_batch_buf == NULL || words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
         __builtin_trap();
-    if (_gpu_cpu_ring) {
+    if (_GPU_SWQ_ACTIVE) {
         _gpu_swq_reserve_slow(words);
         return;
     }
     if (_gpu_cmd_words + words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
         _gpu_flush_cmd_stream();
     _gpu_ring_ensure(words * 4u);
+#ifdef _GPU_SWQ_SWITCH
+    if (_gpu_cpu_ring) {
+        /* Queue OFF (direct ring writes): hand the inline fast path what
+         * both the staging buffer and the known ring space still hold, so
+         * a reservation costs one compare as it does with the queue on.
+         * Both only shrink by reserved words; a flush or a fresh read
+         * pointer only grows them, so the figure stays conservative. */
+        uint32_t room = OF_GPU_COMMAND_STREAM_BATCH_WORDS - _gpu_cmd_words;
+        uint32_t ring = _gpu_ring_free_known() >> 2;
+        if (ring < room)
+            room = ring;
+        _gpu_swq_room = room - words;
+    }
+#endif
 }
 
 static inline void _gpu_stream_reserve_words(uint32_t words) {
     /* Queue fast path: carve the reservation out of the open unit.
-     * (_gpu_swq_room is zero unless the queue is in use.) */
+     * (_gpu_swq_room is zero unless the queue is in use, or -- with
+     * OF_GPU_QUEUE_MODE -- the direct transport's known room.) */
     if (__builtin_expect(words <= _gpu_swq_room, 1)) {
         _gpu_swq_room -= words;
         return;
@@ -1423,7 +1542,7 @@ static inline void _gpu_ring_write(uint32_t w) {
     _gpu_batch_buf[_gpu_cmd_words++] = w;
 #ifdef OF_GPU_SOFT_QUEUE
     /* Queue mode: _gpu_wrptr is the hardware ring pointer, moved by the pump. */
-    if (_gpu_cpu_ring)
+    if (_GPU_SWQ_ACTIVE)
         return;
 #endif
     _gpu_wrptr = (_gpu_wrptr + 4) & _gpu_ring_mask;
@@ -1446,7 +1565,7 @@ static inline uint32_t *_gpu_ring_claim(void) {
 static inline void _gpu_ring_commit(uint32_t words) {
     _gpu_cmd_words += words;
 #ifdef OF_GPU_SOFT_QUEUE
-    if (_gpu_cpu_ring)
+    if (_GPU_SWQ_ACTIVE)
         return;
 #endif
     _gpu_wrptr = (_gpu_wrptr + (words << 2)) & _gpu_ring_mask;
@@ -1476,6 +1595,14 @@ static inline void of_gpu_init(void) {
      * half done; _gpu_cpu_ring = 0 parks it until the ring is selected. */
     uint32_t swq_irq = _gpu_irq_save();
     _gpu_cpu_ring = 0;
+#ifdef _GPU_SWQ_SWITCH
+    _gpu_swq_on = 0;
+    _gpu_swq_win_spins = 0;
+    _gpu_swq_win_ticks = 0;
+    _gpu_swq_win_hits = 0;
+    _gpu_swq_win_frames = 0;
+    _gpu_swq_streak = 0;
+#endif
     _gpu_swq_restart_locked();
     _gpu_batch_buf = NULL;
     _gpu_swq_closed_words = 0;
@@ -1576,9 +1703,19 @@ static inline int of_gpu_use_cpu_ring(void) {
          * ring reset, nothing staged) and staging moves to the queue. */
         int cpu_ring = (GPU_STATUS & GPU_STATUS_CPU_RING_MODE) != 0;
         uint32_t irq = _gpu_irq_save();
+#ifdef _GPU_SWQ_SWITCH
+        /* ON stages through the queue from the first command; OFF and
+         * AUTO start on direct ring writes (staging buffer stays selected). */
+        int on = cpu_ring && _gpu_swq_mode == OF_GPU_QUEUE_ON;
+        if (on)
+            _gpu_swq_restart_locked();
+        _gpu_cpu_ring = cpu_ring;
+        _gpu_swq_on = on;
+#else
         if (cpu_ring)
             _gpu_swq_restart_locked();
         _gpu_cpu_ring = cpu_ring;
+#endif
         _gpu_irq_restore(irq);
     }
 #else
@@ -1592,7 +1729,7 @@ static inline int of_gpu_use_cpu_ring(void) {
 /* True when commands are staged through the software queue. */
 static inline int of_gpu_queue_active(void) {
 #ifdef OF_GPU_SOFT_QUEUE
-    return _gpu_cpu_ring;
+    return _GPU_SWQ_ACTIVE;
 #else
     return 0;
 #endif
@@ -1603,8 +1740,13 @@ static inline int of_gpu_queue_active(void) {
  * OF_GPU_QUEUE_TICK_WORDS ring stores and one GPU_RING_RDPTR read. */
 static inline void of_gpu_queue_tick(void) {
 #ifdef OF_GPU_SOFT_QUEUE
+#ifdef _GPU_SWQ_SWITCH
+    if (!_gpu_swq_on)
+        return;
+#else
     if (!_gpu_cpu_ring)
         return;
+#endif
     /* Interrupts are already off in the handler; the save keeps the call
      * safe from thread context too. */
     uint32_t irq = _gpu_irq_save();
@@ -1619,6 +1761,15 @@ static inline void of_gpu_queue_tick(void) {
         _gpu_swq_tick_req = 1;
         _gpu_swq_room = 0;
     }
+#ifdef _GPU_SWQ_SWITCH
+    {
+        uint32_t hit = _gpu_swq_head != _gpu_swq_tail && _gpu_swq_ring_full;
+        _gpu_swq_win_ticks++;
+        _gpu_swq_win_hits += hit;
+        _gpu_swq_stat.ticks++;
+        _gpu_swq_stat.full_ticks += hit;
+    }
+#endif
     _gpu_irq_restore(irq);
 #endif
 }
@@ -1629,8 +1780,17 @@ static inline void of_gpu_queue_tick(void) {
  * waits do not pump.  Bounded like of_gpu_wait. */
 static inline void of_gpu_queue_drain(void) {
 #ifdef OF_GPU_SOFT_QUEUE
+#ifdef _GPU_SWQ_SWITCH
+    if (!_gpu_swq_on) {
+        /* Direct ring writes: publishing the staged words is the drain. */
+        if (_gpu_cpu_ring)
+            _gpu_flush_cmd_stream();
+        return;
+    }
+#else
     if (!_gpu_cpu_ring)
         return;
+#endif
     uint32_t spins = 0;
     for (;;) {
         uint32_t irq = _gpu_irq_save();
@@ -1669,7 +1829,7 @@ static inline int of_gpu_queue_stats(of_gpu_queue_stats_t *out, int reset) {
         _gpu_swq_stat.high_water = _gpu_swq_closed_words - _gpu_swq_pumped_words;
     }
     _gpu_irq_restore(irq);
-    return _gpu_cpu_ring;
+    return _GPU_SWQ_ACTIVE;
 }
 #else
 typedef struct {
@@ -1684,6 +1844,137 @@ static inline int of_gpu_queue_stats(of_gpu_queue_stats_t *out, int reset) {
     return 0;
 }
 #endif
+
+/* True when the CPU-ring transport is selected, i.e. when the queue can
+ * run at all (with OF_GPU_QUEUE_MODE it may still be switched off). */
+static inline int of_gpu_queue_available(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    return _gpu_cpu_ring;
+#else
+    return 0;
+#endif
+}
+
+#ifdef _GPU_SWQ_SWITCH
+/* One frame ended: count it, and at the end of a window decide the next
+ * state.  Main thread, once per frame. */
+static __attribute__((noinline)) int _gpu_swq_auto_decide(void) {
+    if (++_gpu_swq_win_frames < OF_GPU_QUEUE_AUTO_FRAMES)
+        return _gpu_swq_on;
+    uint32_t frames = _gpu_swq_win_frames;
+    uint32_t irq = _gpu_irq_save();
+    uint32_t ticks = _gpu_swq_win_ticks, hits = _gpu_swq_win_hits;
+    _gpu_swq_win_ticks = 0;
+    _gpu_swq_win_hits = 0;
+    _gpu_irq_restore(irq);
+    uint32_t spins = _gpu_swq_win_spins;
+    _gpu_swq_win_spins = 0;
+    _gpu_swq_win_frames = 0;
+    int hit;
+    if (!_gpu_swq_on) {
+        /* estimated wait (cycles) >= ON_US per frame */
+        uint32_t mhz = of_get_caps()->cpu_freq_hz / 1000000u;
+        hit = (uint64_t)spins * OF_GPU_QUEUE_AUTO_SPIN_CYCLES >=
+              (uint64_t)OF_GPU_QUEUE_AUTO_ON_US * mhz * frames;
+        if (!hit) {
+            _gpu_swq_streak = 0;
+        } else if (++_gpu_swq_streak >= OF_GPU_QUEUE_AUTO_ON_WINDOWS) {
+            return 1;
+        }
+    } else {
+        hit = hits * 1000u < ticks * OF_GPU_QUEUE_AUTO_OFF_PERMILLE;
+        if (!hit) {
+            _gpu_swq_streak = 0;
+        } else if (++_gpu_swq_streak >= OF_GPU_QUEUE_AUTO_OFF_WINDOWS) {
+            return 0;
+        }
+    }
+    return _gpu_swq_on;
+}
+
+/* Change state at the frame point.  CONTRACT: nothing staged -- the
+ * queue is drained or the direct staging buffer flushed, so every
+ * earlier command is already in the ring and published. */
+static __attribute__((noinline)) void _gpu_swq_switch(int on) {
+    if (_gpu_cmd_words != 0u || _gpu_swq_head != _gpu_swq_tail)
+        __builtin_trap();
+    uint32_t irq = _gpu_irq_save();
+    if (on) {
+        /* _gpu_wrptr is the hardware pointer already (nothing staged). */
+        _gpu_swq_restart_locked();
+        _gpu_swq_pump_mark = _gpu_swq_closed_words + OF_GPU_QUEUE_PUMP_WORDS;
+        _gpu_swq_tick_req = 0;
+        _gpu_swq_on = 1;
+        _gpu_swq_stat.switches_on++;
+    } else {
+        _gpu_swq_on = 0;
+        _gpu_swq_room = 0;
+        _gpu_swq_tick_req = 0;
+        _gpu_select_batch_buffer(_gpu_batch_index);   /* direct staging buffer */
+        _gpu_swq_stat.switches_off++;
+    }
+    _gpu_swq_win_ticks = 0;
+    _gpu_swq_win_hits = 0;
+    _gpu_irq_restore(irq);
+    _gpu_swq_win_spins = 0;
+    _gpu_swq_win_frames = 0;
+    _gpu_swq_streak = 0;
+}
+#endif
+
+/* Select OF_GPU_QUEUE_ON, _OFF or _AUTO.  Takes effect at the next
+ * of_gpu_queue_frame().  Returns 0 when the build has no run-time modes
+ * (OF_GPU_QUEUE_MODE not defined), 1 otherwise. */
+static inline int of_gpu_queue_set_mode(int mode) {
+#ifdef _GPU_SWQ_SWITCH
+    if (mode != OF_GPU_QUEUE_OFF && mode != OF_GPU_QUEUE_ON && mode != OF_GPU_QUEUE_AUTO)
+        return 0;
+    if (mode != _gpu_swq_mode)
+        _gpu_swq_streak = 0;
+    _gpu_swq_mode = mode;
+    return 1;
+#else
+    (void)mode;
+    return 0;
+#endif
+}
+
+/* The selected mode (what of_gpu_queue_set_mode() last set). */
+static inline int of_gpu_queue_mode(void) {
+#ifdef _GPU_SWQ_SWITCH
+    return _gpu_swq_mode;
+#elif defined(OF_GPU_SOFT_QUEUE)
+    return OF_GPU_QUEUE_ON;
+#else
+    return OF_GPU_QUEUE_OFF;
+#endif
+}
+
+/* Frame boundary: call once per frame where of_gpu_queue_drain() would go,
+ * before of_video_acquire_next().  Drains the queue (or publishes the
+ * direct staging buffer), then -- with OF_GPU_QUEUE_MODE -- applies the
+ * selected mode or the AUTO decision.  Returns 1 when the queue stages
+ * the next frame's commands (of_gpu_queue_active()): keep
+ * of_gpu_queue_tick() registered as the 1 kHz timer callback while it
+ * returns 1; it may be stopped while it returns 0. */
+static inline int of_gpu_queue_frame(void) {
+    of_gpu_queue_drain();
+#ifdef _GPU_SWQ_SWITCH
+    if (!_gpu_cpu_ring)
+        return 0;
+    if (_gpu_swq_on) {
+        _gpu_swq_stat.frames_on++;
+    } else {
+        _gpu_swq_stat.frames_off++;
+    }
+    int want = _gpu_swq_mode == OF_GPU_QUEUE_ON ? 1
+             : _gpu_swq_mode == OF_GPU_QUEUE_OFF ? 0
+             : _gpu_swq_auto_decide();
+    if (want != _gpu_swq_on)
+        _gpu_swq_switch(want);
+#endif
+    return of_gpu_queue_active();
+}
 
 /* Upload a palookup table to slot N in SDRAM.  The GPU reads palookup
  * bytes through gpu_tex_cache port B; this helper writes the table
@@ -1773,7 +2064,7 @@ static inline void of_gpu_translucency_upload(const uint8_t *table, uint32_t siz
 
 static inline void of_gpu_kick(void) {
 #ifdef OF_GPU_SOFT_QUEUE
-    if (_gpu_cpu_ring) {
+    if (_GPU_SWQ_ACTIVE) {
         /* Advisory, as without the queue: act only when a batch is
          * waiting or a fence/flip token is staged.  Engines kick per
          * surface; shorter runs are closed by size, by the next wait or
@@ -1831,7 +2122,7 @@ static inline uint32_t of_gpu_flip_to(int idx) {
 #ifdef OF_GPU_SOFT_QUEUE
     /* Once per frame: the ring-overflow trap the unqueued path runs at
      * every publish. */
-    if (_gpu_cpu_ring)
+    if (_GPU_SWQ_ACTIVE)
         _gpu_swq_check_overflow();
 #endif
     return token;
@@ -1849,7 +2140,7 @@ static inline int of_gpu_fence_reached(uint32_t token) {
         return 1;
     /* The fence itself may still be queued: every poll pumps, so a
      * "stage token, kick, poll" loop terminates without the timer. */
-    if (_gpu_cpu_ring && (_gpu_cmd_words != 0u || _gpu_swq_head != _gpu_swq_tail))
+    if (_GPU_SWQ_ACTIVE && (_gpu_cmd_words != 0u || _gpu_swq_head != _gpu_swq_tail))
         _gpu_swq_flush();
     return 0;
 #else
@@ -1875,7 +2166,7 @@ static inline void of_gpu_wait(uint32_t token) {
      * a genuine hang surfaces quickly. */
     uint32_t spins = 50000000u;
 #ifdef OF_GPU_SOFT_QUEUE
-    if (_gpu_cpu_ring)
+    if (_GPU_SWQ_ACTIVE)
         _gpu_swq_check_overflow();
 #endif
     while (!of_gpu_fence_reached(token)) {
@@ -3157,6 +3448,10 @@ typedef struct {
 static inline int      of_gpu_queue_active(void)                          { return 0; }
 static inline void     of_gpu_queue_tick(void)                            {}
 static inline void     of_gpu_queue_drain(void)                           {}
+static inline int      of_gpu_queue_available(void)                       { return 0; }
+static inline int      of_gpu_queue_set_mode(int mode)                    { (void)mode; return 0; }
+static inline int      of_gpu_queue_mode(void)                            { return OF_GPU_QUEUE_OFF; }
+static inline int      of_gpu_queue_frame(void)                           { return 0; }
 static inline int      of_gpu_queue_stats(of_gpu_queue_stats_t *o, int r) {
     (void)r;
     if (o) {

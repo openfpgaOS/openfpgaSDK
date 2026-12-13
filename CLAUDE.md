@@ -124,6 +124,15 @@ a cached SDRAM scratch buffer; a doorbell DMA pulls them into the GPU's
   and call `of_gpu_queue_drain()` before `of_video_acquire_next()`. Size it
   with `OF_GPU_QUEUE_WORDS` / `OF_GPU_QUEUE_PUMP_WORDS` (Half-Life: 16384 /
   1024). Off by default; without the define nothing changes.
+- The queue only pays when the ring fills (it costs ~1-4% of CPU time
+  when it never does). If that depends on the scene or on the GPU's
+  speed, also `#define OF_GPU_QUEUE_MODE OF_GPU_QUEUE_AUTO`, and call
+  `of_gpu_queue_frame()` in place of `of_gpu_queue_drain()` before
+  `of_video_acquire_next()`. The queue then turns on while ring waits
+  exceed ~0.5 ms per frame and off once the ring stops filling, switching
+  only at that call. Register the tick while it returns 1 and stop it while
+  it returns 0. `of_gpu_queue_set_mode()` forces `OF_GPU_QUEUE_ON` / `_OFF`
+  (Quake II's integration is the reference).
 - Page flip from the GPU pipeline: `of_gpu_flip_to(idx)` returns a fence
   token; pair with `of_video_acquire_next(just_flipped_idx, token)` for
   triple buffering without tearing or stalls.
