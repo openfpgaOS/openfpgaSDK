@@ -15,16 +15,13 @@ apps/quake/
 │   ├── gen_play1.py          the generator that produced it — provenance, not a build step
 │   ├── mapents.py            BSP entity-lump reader used by the generator
 │   └── probe/                the map-selection experiments that picked e3m1
-├── noise/
-│   ├── build_variant.sh      builds functionally identical layout variants of an ELF
-│   ├── patches/uninit.patch  a validation build that reads never-initialized memory
-│   └── noise_floor.json      the measured layout noise floor (see below)
-├── BASELINE_PROFILE.md       per-function profile of the baseline ELF
-├── PROFILE_R1B.md            profile of the round-1 optimization candidates
-└── GATE_R1.md                gate results for those candidates
+└── noise/
+    ├── build_variant.sh      builds functionally identical layout variants of an ELF
+    ├── patches/uninit.patch  a validation build that reads never-initialized memory
+    └── noise_floor.json      the measured layout noise floor (see below)
 ```
 
-The optimization patches these reports are about live in the Quake port
+The optimization patches the findings below come from live in the Quake port
 repository, under `tools/quake-opt-2026-09/`.
 
 ## Running it
@@ -150,8 +147,7 @@ Top self cycles: `R_GenerateSpans_Array` 8.2%, `R_ClipEdge` 7.6%,
 `R_RenderFace` 4.7%, `R_ScanEdges` 4.3%, `D_PolysetDraw` 4.2%, `D_DrawSpans8`
 4.1%, `R_AliasDrawModel` 4.1%. Soft-float helpers are 13.9% of cycles over
 4.93 M calls, mostly from `R_AliasDrawModel`, `R_ClipEdge`, `S_Update`,
-`R_RecursiveWorldNode` and the double-precision `__sindf`/`__cosdf`. Full
-tables in **BASELINE_PROFILE.md**.
+`R_RecursiveWorldNode` and the double-precision `__sindf`/`__cosdf`.
 
 **Determinism**: two fast runs give byte-identical `frames.csv`,
 `console.log` and `summary.json` (apart from wall time and MIPS); profile runs
@@ -249,7 +245,7 @@ ran only `eager` + `flat`.
   round-1 candidates passed the three-demo matrix and failed once `play1` and
   `fx2` were added — one with a physics divergence from a frame-time change,
   two with a new `gpu_read_of_uncommitted_cpu_store` hazard class in
-  `_gpu_flush_cmd_stream` / `flush_span_batch`. Details in **GATE_R1.md**.
+  `_gpu_flush_cmd_stream` / `flush_span_batch`.
 * **The `play1` baseline is clean**: zero memory-coherency hazards in every
   mode, and the only schedule-dependent frames are 2 and 9 (the conback race
   above, and the same effect at the map load).
