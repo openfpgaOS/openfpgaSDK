@@ -68,7 +68,9 @@ extern "C" {
 #define OF_HW_NET           (1 << 2)    /* Networking (link cable / serial / wifi) */
 #define OF_HW_ANALOGIZER    (1 << 3)    /* Analog video output */
 #define OF_HW_GPU_SPAN      (1 << 4)    /* GPU span renderer (always set) */
-/* bit 5 reserved (free) */
+#define OF_HW_BLIT2D        (1 << 5)    /* Run-length sprite blitter on the GPU's memory
+                                         * port (os20 with BLIT2D=1): registers at
+                                         * gpu_base + 0x40, see common/blit2d.v. */
 #define OF_HW_MIDI          (1 << 6)    /* MIDI playback (sample-based synth) */
 #define OF_HW_WIFI          (1 << 7)    /* Wireless networking */
 #define OF_HW_FPU           (1 << 8)    /* Hardware FPU (RISC-V F extension) */

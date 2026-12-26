@@ -933,6 +933,10 @@ static inline int _gpu_swq_place_locked(uint32_t words) {
 
     if (head > tail)                        /* wrapped: free space is [tail, head) */
         return end < head;
+    if (head == tail && tail != 0u && 1u + words <= OF_GPU_QUEUE_WORDS - 1u) {
+        _gpu_swq_restart_locked();          /* empty: use the lines again that are in the data cache */
+        return 1;
+    }
     if (end <= OF_GPU_QUEUE_WORDS - 1u)     /* linear: fits before the end */
         return 1;
     if (head == tail) {                     /* empty */
@@ -1093,6 +1097,16 @@ static int      _gpu_span_hdr_valid;
 #define OF_GPU_STATE_TEXTURE  (1u << 1)
 
 #define OF_GPU_COMMAND_STREAM_BATCH_WORDS ((OF_GPU_RING_SIZE / 4u) - 1u)
+
+/* CPU ring transport: a staged batch is copied into the ring once it holds
+ * this many words.  The copy is complete when _gpu_flush_cmd_stream() returns,
+ * so every batch uses the same lines and they stay in the data cache.  Batches
+ * of up to 4,095 words in two buffers walked through 32 KB: a line fill and a
+ * writeback for every 16 words, and other data was displaced.  A single longer
+ * command still fits. */
+#ifndef OF_GPU_CPU_BATCH_WORDS
+#define OF_GPU_CPU_BATCH_WORDS 1024u
+#endif
 
 #if (OF_GPU_COMMAND_STREAM_BATCH_WORDS * 4u) > OF_GPU_BATCH_BUFFER_BYTES
 #error "GPU command stream buffer must fit in one reserved SDRAM scratch buffer"
@@ -1300,8 +1314,7 @@ static inline void _gpu_flush_cmd_stream(void) {
         _gpu_cmd_words = 0;
         _gpu_unflushed_sync = 0;
         _gpu_batch_inflight_mask = 0;
-        _gpu_select_batch_buffer(submit_index ^ 1u);
-        return;
+        return;   /* everything is copied: go on in the same buffer */
     }
 
     /* Publish the staged commands to DRAM — path is per-platform.
@@ -1492,21 +1505,21 @@ static __attribute__((noinline)) void _gpu_stream_reserve_words_slow(uint32_t wo
         _gpu_swq_reserve_slow(words);
         return;
     }
-    if (_gpu_cmd_words + words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
+    if (_gpu_cmd_words + words > (_gpu_cpu_ring ? OF_GPU_CPU_BATCH_WORDS
+                                                : OF_GPU_COMMAND_STREAM_BATCH_WORDS))
         _gpu_flush_cmd_stream();
     _gpu_ring_ensure(words * 4u);
 #ifdef _GPU_SWQ_SWITCH
     if (_gpu_cpu_ring) {
         /* Queue OFF (direct ring writes): hand the inline fast path what
-         * both the staging buffer and the known ring space still hold, so
+         * both this batch and the known ring space still hold, so
          * a reservation costs one compare as it does with the queue on.
          * Both only shrink by reserved words; a flush or a fresh read
          * pointer only grows them, so the figure stays conservative. */
-        uint32_t room = OF_GPU_COMMAND_STREAM_BATCH_WORDS - _gpu_cmd_words;
-        uint32_t ring = _gpu_ring_free_known() >> 2;
-        if (ring < room)
-            room = ring;
-        _gpu_swq_room = room - words;
+        uint32_t end = _gpu_cmd_words + words;
+        uint32_t room = end < OF_GPU_CPU_BATCH_WORDS ? OF_GPU_CPU_BATCH_WORDS - end : 0u;
+        uint32_t ring = (_gpu_ring_free_known() >> 2) - words;
+        _gpu_swq_room = ring < room ? ring : room;
     }
 #endif
 }
@@ -1527,7 +1540,8 @@ static inline void _gpu_stream_reserve_words(uint32_t words) {
         return;
     if (_gpu_batch_buf == NULL || words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
         __builtin_trap();
-    if (_gpu_cmd_words + words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
+    if (_gpu_cmd_words + words > OF_GPU_CPU_BATCH_WORDS &&
+        (_gpu_cpu_ring || _gpu_cmd_words + words > OF_GPU_COMMAND_STREAM_BATCH_WORDS))
         _gpu_flush_cmd_stream();
     _gpu_ring_ensure(words * 4u);
 }
@@ -1976,6 +1990,77 @@ static inline int of_gpu_queue_frame(void) {
     return of_gpu_queue_active();
 }
 
+/* Frame boundary for applications that build the next frame while the GPU is
+ * still drawing this one: as of_gpu_queue_frame(), but the commands staged so
+ * far may go on waiting in the queue.  It is drained only when the mode
+ * changes. */
+static inline int of_gpu_queue_frame_async(void) {
+#ifdef _GPU_SWQ_SWITCH
+    if (!_gpu_cpu_ring)
+        return of_gpu_queue_frame();
+    if (_gpu_swq_on)
+        _gpu_swq_stat.frames_on++;
+    else
+        _gpu_swq_stat.frames_off++;
+    int want = _gpu_swq_mode == OF_GPU_QUEUE_ON ? 1
+             : _gpu_swq_mode == OF_GPU_QUEUE_OFF ? 0
+             : _gpu_swq_auto_decide();
+    if (want != _gpu_swq_on) {
+        of_gpu_queue_drain();
+        _gpu_swq_switch(want);
+    }
+    return of_gpu_queue_active();
+#else
+    return of_gpu_queue_frame();
+#endif
+}
+
+/* The end of everything staged so far, for of_gpu_queue_drain_to(). */
+static inline uint32_t of_gpu_queue_mark(void) {
+#ifdef OF_GPU_SOFT_QUEUE
+    if (_GPU_SWQ_ACTIVE) {
+        uint32_t irq = _gpu_irq_save();
+        if (_gpu_cmd_words != 0u) {
+            _gpu_swq_stat.flush_closes++;
+            _gpu_swq_close_locked();
+        }
+        _gpu_irq_restore(irq);
+    }
+    return _gpu_swq_closed_words;
+#else
+    return 0;
+#endif
+}
+
+/* As of_gpu_queue_drain(), but only what was staged before the mark has to be
+ * in the ring.  A fence or flip up to there can then be waited for outside
+ * this header (of_video_acquire_next). */
+static inline void of_gpu_queue_drain_to(uint32_t mark) {
+#ifdef OF_GPU_SOFT_QUEUE
+    if (!_GPU_SWQ_ACTIVE) {
+        of_gpu_queue_drain();
+        return;
+    }
+    uint32_t spins = 0;
+    for (;;) {
+        uint32_t irq = _gpu_irq_save();
+        int there = (int32_t)(_gpu_swq_pumped_words - mark) >= 0;
+        if (!there) {
+            _gpu_swq_pump_locked(OF_GPU_QUEUE_TICK_WORDS);
+            there = (int32_t)(_gpu_swq_pumped_words - mark) >= 0;
+        }
+        _gpu_irq_restore(irq);
+        if (there)
+            break;
+        OF_GPU_WAIT_HOOK();
+        if (++spins == 50000000u)
+            __builtin_trap();  /* GPU stopped draining: fatal_trap dumps its state */
+    }
+#else
+    (void)mark;
+#endif
+}
+
 /* Upload a palookup table to slot N in SDRAM.  The GPU reads palookup
  * bytes through gpu_tex_cache port B; this helper writes the table
  * directly through the uncached SDRAM alias so the GPU sees committed
@@ -2364,15 +2449,35 @@ static inline void of_gpu_clear_rect(uint32_t start_byte_addr,
  * bits [31:16].  When stride==0 the GPU falls back to the SET_FB-
  * resident global stride (matches plain of_gpu_clear_rect).  See
  * docs/cr-gpu-clear-rect-stride.md for the rationale. */
+static inline void of_gpu_clear_rect_flags(uint32_t start_byte_addr,
+                                            uint16_t w, uint16_t h,
+                                            uint16_t stride,
+                                            uint32_t color_flags) {
+    _gpu_cmd_header(GPU_CMD_CLEAR_RECT, 3);
+    _gpu_ring_write(start_byte_addr);
+    _gpu_ring_write(((uint32_t)w << 16) | (uint32_t)h);
+    _gpu_ring_write(((uint32_t)stride << 16) | color_flags);
+}
+
 static inline void of_gpu_clear_rect_strided(uint32_t start_byte_addr,
                                               uint16_t w, uint16_t h,
                                               uint16_t stride,
                                               uint8_t color) {
-    _gpu_cmd_header(GPU_CMD_CLEAR_RECT, 3);
-    _gpu_ring_write(start_byte_addr);
-    _gpu_ring_write(((uint32_t)w << 16) | (uint32_t)h);
-    _gpu_ring_write(((uint32_t)stride << 16) | (uint32_t)color);
+    of_gpu_clear_rect_flags(start_byte_addr, w, h, stride, color);
 }
+
+/* Flag for of_gpu_clear_rect_flags(), added to the 8-bit colour: only the GPU
+ * reads this buffer (a depth buffer).  The os30 render cache
+ * (INCLUDE_RC_FAST_CLEAR) then keeps one bit per 64-byte line and leaves the
+ * SDRAM alone.  Older cores ignore the flag and clear as before.
+ *  - The fast way needs a start address and stride that are multiples of 64,
+ *    w == stride < 1024 bytes and h < 256.  Other rectangles are cleared as
+ *    before.
+ *  - The CPU must not read the buffer afterwards.
+ *  - One buffer at a time: the next flagged clear ends the one before.
+ *  - Before the GPU uses the memory for something else, clear it without the
+ *    flag or reset the GPU. */
+#define OF_GPU_CLEAR_GPU_ONLY 0x100u
 
 static inline void
 _gpu_emit_param_span_list(const of_gpu_param_span_list_t *p,
@@ -3452,6 +3557,9 @@ static inline int      of_gpu_queue_available(void)                       { retu
 static inline int      of_gpu_queue_set_mode(int mode)                    { (void)mode; return 0; }
 static inline int      of_gpu_queue_mode(void)                            { return OF_GPU_QUEUE_OFF; }
 static inline int      of_gpu_queue_frame(void)                           { return 0; }
+static inline int      of_gpu_queue_frame_async(void)                     { return 0; }
+static inline uint32_t of_gpu_queue_mark(void)                            { return 0; }
+static inline void     of_gpu_queue_drain_to(uint32_t mark)               { (void)mark; }
 static inline int      of_gpu_queue_stats(of_gpu_queue_stats_t *o, int r) {
     (void)r;
     if (o) {
@@ -3544,6 +3652,12 @@ static inline void of_gpu_clear_rect_strided(uint32_t addr, uint16_t w,
                                              uint16_t h, uint16_t stride,
                                              uint8_t color) {
     (void)addr; (void)w; (void)h; (void)stride; (void)color;
+}
+#define OF_GPU_CLEAR_GPU_ONLY 0x100u
+static inline void of_gpu_clear_rect_flags(uint32_t addr, uint16_t w,
+                                           uint16_t h, uint16_t stride,
+                                           uint32_t color_flags) {
+    (void)addr; (void)w; (void)h; (void)stride; (void)color_flags;
 }
 static inline void of_gpu_draw_affine_span_group(const of_gpu_affine_span_group_t *g) {
     (void)g;

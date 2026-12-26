@@ -849,17 +849,19 @@ bitstream variants of the same firmware. `os.bin` is one caps-driven binary
 for all of them; the FPGA image selects the hardware. (MiSTer's larger FPGA
 gets a single superset bitstream, so this split is Pocket-only.)
 
-All three run the CPU, GPU and SDRAM at **95 MHz**. The kernel reads the
-clock from the bitstream and derives its timers from it; applications get it
+All three run the CPU and GPU at **95 MHz** and the SDRAM at **142.5 MHz**;
+the boot screen shows both clocks. The kernel reads the CPU clock from the bitstream and derives its timers from it; applications get it
 from `of_get_caps()->cpu_freq_hz` and must not assume 100 MHz.
 
-| Bundled image | Seed | Setup at 95 MHz | Worst hold |
+| Bundled image | Seed | Setup | Worst hold |
 | --- | ---: | ---: | ---: |
-| os20 | 77 | +0.028 ns | +0.025 ns |
-| os25 | 14 | +0.115 ns | +0.025 ns |
-| os30 | 46 | +0.070 ns | +0.021 ns |
+| os20 | 31 | +0.017 ns | +0.038 ns |
+| os25 | 31 | +0.173 ns | +0.015 ns |
+| os30 | 1 | +0.135 ns | +0.094 ns |
 
-All three close timing at every corner. Each is the optimized CPU/GPU
+Every path inside the FPGA closes timing at every corner. The SDRAM pins cannot
+be signed off on paper at 142.5 MHz; their clock phase comes from a 30 minute
+test on one Pocket. Each image is the optimized CPU/GPU
 profile with the cached audio mixer, and os30 is the Half-Life profile.
 `runtime/MANIFEST` records the exact images. The SDK's `ap_core.sof` (used
 by `make debug`) is the os25 fit.
@@ -867,7 +869,7 @@ by `make debug`) is the os25 fit.
 **Kernel and bitstream belong together.** Each image carries the boot code
 from the same firmware build as the bundled `os.bin`, so don't pair this
 `os.bin` with an older `.rbf_r`, or an older `os.bin` with these images. The
-kernel reports API 1.0.0. Since 0.9.1 the mixer divides the final mix by 4
+kernel reports API 1.1.0. Since 0.9.1 the mixer divides the final mix by 4
 instead of 16 (`of_get_version() >= OF_VERSION(0,9,1)`); all three images are
 built with that mixer.
 

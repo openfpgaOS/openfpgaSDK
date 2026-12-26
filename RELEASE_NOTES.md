@@ -1,82 +1,67 @@
-# openfpgaOS SDK for Analogue Pocket v1.0.0
+# openfpgaOS SDK for Analogue Pocket v1.1.0
 
-This release makes every Pocket image faster and timing-clean at 95 MHz.
-It ships OS 1.0.0 and openfpgaOS core 1.0.0. All three images (os20, os25
-and os30) now carry the optimized CPU/GPU profile and a cached audio mixer,
-and all three pass every timing check. The kernel counts displayed frames
-correctly and lets apps mark sound effects for the mixer's read-ahead cache.
+This release makes the memory of every Pocket image faster: the SDRAM runs at
+142.5 MHz instead of 95 MHz, the CPUs wait less for it, and the os30 GPU
+draws faster. CPU and GPU stay at 95 MHz. It ships OS 1.1.0 and openfpgaOS
+core 1.1.0.
 
-Extract `openfpgaOS-SDK-v1.0.0.zip` to the SD-card root and merge the
+Extract `openfpgaOS-SDK-v1.1.0.zip` to the SD-card root and merge the
 folders. Install the whole ZIP: the kernel and the images belong together.
 Each image carries the boot code from the same firmware build as `os.bin`, so
-don't mix them with files from an older SDK. Rebuild or reinstall each game
-with its 1.0 release; older game ELFs still run on this kernel.
+don't mix them with files from an older SDK. Existing game ELFs run without a
+rebuild, with one exception: a program that sets the fog bit of the fragment
+state (see below).
 
 ## Changes
 
-- **Optimized CPU and GPU on every image.** os20 and os25 use per-CPU timing
-  changes to the VexiiRiscv core plus GPU write-queue and texture timing
-  work; os30 adds two-word blend reads, M10K texture queues, masked GPU
-  bursts and the depth sampling changes. The feature set of each image is
-  unchanged: gate on `of_has_feature()` as before.
-- **Cached audio mixer.** Each voice keeps one 32-byte line of PCM for
-  samples marked immutable, so many simultaneous notes or effects read SDRAM
-  far less often. The boot SoundFont (`bank.ofsf`) is marked automatically,
-  so MIDI uses the cache with no app changes. All 32 voices, interpolation,
-  ramps, loops and groups are unchanged.
-- **New mixer calls.** `of_mixer_publish_immutable_pcm()` and
-  `of_mixer_alloc_immutable_for_group_h()` let a game put its own long-lived
-  sound effects in the cache. On older kernels both fall back to the plain
-  path. Streams and live-updated PCM must keep using the ordinary allocator.
-  See the Audio Mixer section of the README.
-- **Faster stereo streams.** The stream producer copies aligned sample pairs
-  directly: 5 instructions per aligned pair and 8 per halfword-aligned pair,
-  down from 12.
-- **Frame accounting.** The video HAL now counts a displayed buffer when its
-  successor is already queued, credits a poll before a delayed interrupt
-  once and publishes CPU flip metadata atomically. An FPS counter that reads
-  the OS presentation count can show a higher number with no change in the
-  frames actually drawn.
-- **Version 1.0.0.** `of_get_version()` and `of_get_caps()->os_version`
-  report 1.0.0. Checks such as `of_get_version() >= OF_VERSION(0,9,1)` keep
-  working.
+- **SDRAM at 142.5 MHz** on os20, os25 and os30.
+- **Faster CPUs.** Cache misses deliver the word the program waits for first,
+  stores no longer read the line before they write it, and branch prediction
+  and division are quicker.
+- **Faster os30 GPU.** It waits less for SDRAM and texture memory.
+  `of_gpu_clear_rect_flags()` can mark a depth clear as used by the GPU only,
+  which then costs one bit per line. The feature set is unchanged: gate on
+  `of_has_feature()` as before.
+- **Fog bit of the os30 fragment state.** The os30 image has no distance fog
+  and used to ignore control bit 6 of command `0x60`. With GPU status bit 22
+  set, that bit now mixes a constant colour over every pixel. Programs must
+  not set it for fog on such an image. Half-Life before 0.6.0 does, so it needs
+  0.6.0 with this image.
+- **Clocks on the boot screen.** The Clock line shows CPU and memory, for
+  example `95/142.5 MHz`.
+- **Faster double arithmetic.** Programs get it when they are built again.
+  The results are the same bit for bit.
+- **Placed functions and data.** The make variables `FUNC_ORDER` and
+  `DATA_PLACES` name a file with the functions or arrays that should not push
+  each other out of the caches. Without them nothing changes.
+- **GPU work queued ahead.** `of_gpu_queue_frame_async()`,
+  `of_gpu_queue_mark()` and `of_gpu_queue_drain_to()` let a program start the
+  next frame while the GPU still draws the last one.
+- **Version 1.1.0.** `of_get_version()` and `of_get_caps()->os_version`
+  report 1.1.0.
 - **MiSTer is unchanged.** The MiSTer core and its `os.bin` are the SDK
   0.9.10 files.
 
 ## Timing
 
-| Image | Seed | Setup at 95 MHz | Worst hold |
+| Image | Seed | Setup | Worst hold |
 | --- | ---: | ---: | ---: |
-| os20 | 77 | +0.028 ns | +0.025 ns |
-| os25 | 14 | +0.115 ns | +0.025 ns |
-| os30 | 46 | +0.070 ns | +0.021 ns |
+| os20 | 31 | +0.017 ns | +0.038 ns |
+| os25 | 31 | +0.173 ns | +0.015 ns |
+| os30 | 1 | +0.135 ns | +0.094 ns |
 
-Every setup, hold, recovery, removal and minimum pulse width check passes at
-every corner (128 checks for os20 and os25, 144 for os30). The seeds came
-from sweeps of 77 os20, 2 os25 and 22 os30 placements with this profile.
-
-## Release validation
-
-- The images are built from openfpgaOS 07c39cc (core 1.0.0) with
-  `make build VARIANT=<v> <V>_OPTIMIZED=1 AUDIO_BANK=1 QPROCS=4`. The
-  generated projects match the fits assignment for assignment.
-- The OS 1.0.0 link keeps the boot code of the build before the version
-  change byte for byte (`firmware.mif` 6d770f95), and that build reproduces
-  the tested kernel exactly.
-- Mixer, stream, presentation and memory-contention host and RTL tests pass;
-  simulated audio output matches the uncached mixer frame for frame.
-- **Not yet run on a Pocket** with this exact kernel and these seeds. A test
-  card runs the kernel built just before the version change with os25 seed
-  14 and earlier os20 and os30 seeds of this profile.
-- Every runtime manifest checksum matches.
+These figures cover every path inside the FPGA. The SDRAM pins cannot be
+signed off on paper at 142.5 MHz, so the timing report shows them as failed.
+Clock phase and read point come from a 30 minute memory test on one Pocket,
+where 29 of 48 clock phases had no errors.
 
 ## Runtime identity
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `os.bin` | `519242ad52fdfd696f4dfc962d204dceea579a077f426ae3dbca7d55abfb8e59` |
-| `os20.rbf_r` | `687b3765ecb3e080c69f5a28b8ded272d7a9a4f41bc8e608e30424d09fab95e9` |
-| `os25.rbf_r` | `e311f5501df325c598926ce07fd13fbefeb18fb77f1599f2520b2afb0c9e4c28` |
-| `os30.rbf_r` | `4c55f9c3fe5076ea813d864a899356ff1fc9f8da19bfebb17f20b545a1dffb18` |
+| `os.bin` | `1eb00b5ba253c25411d335ca85e8970635032f865d7f92ac1f2816c4eac914c6` |
+| `os20.rbf_r` | `c4c59ea75842b3c2a6bb3e949eb3aba2bbd21ff6f1289415197d8a562538e160` |
+| `os25.rbf_r` | `0faed65d6120723f5a6e5dd956c80ede0c6c1df67d9cf9276b193beb588ebd1f` |
+| `os30.rbf_r` | `ace53fa3e6c93e3265ae5ddfb5b82cea79cc4f79dd436407596c33a42dcc3b0e` |
 | `loader.bin` | `fc1f8d37eb0fb322006b4428f0b59d2801c9b74978bd3f24103f5f9bbfca3c99` |
-| `ap_core.sof` | `6ee31bd8c9c6c406c06652f4940cfb60ba1e4fc20abd5c3b12a2f5a2385a3364` |
+| `ap_core.sof` | `dba2bad4ab84d300e46b27e92cb1373c3819c5a1cfd8452302eb982d0b041c74` |
