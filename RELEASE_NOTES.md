@@ -12,6 +12,13 @@ don't mix them with files from an older SDK. Existing game ELFs run without a
 rebuild, with one exception: a program that sets the fog bit of the fragment
 state (see below).
 
+**The new memory speed has only been tested on one Analogue Pocket.** The
+memory connections miss the calculated worst-case timing at 142.5 MHz, so some
+units may not run reliably at it. If you see crashes, picture errors or a
+program that doesn't start, go back to
+[SDK 1.0.0](https://github.com/openfpgaOS/openfpgaSDK/releases/tag/sdk-v1.0.0):
+extract its whole ZIP over this one, and please open an issue.
+
 ## Changes
 
 - **SDRAM at 142.5 MHz** on os20, os25 and os30.

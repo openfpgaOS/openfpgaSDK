@@ -850,8 +850,9 @@ for all of them; the FPGA image selects the hardware. (MiSTer's larger FPGA
 gets a single superset bitstream, so this split is Pocket-only.)
 
 All three run the CPU and GPU at **95 MHz** and the SDRAM at **142.5 MHz**;
-the boot screen shows both clocks. The kernel reads the CPU clock from the bitstream and derives its timers from it; applications get it
-from `of_get_caps()->cpu_freq_hz` and must not assume 100 MHz.
+the boot screen shows both clocks. The kernel reads the CPU clock from the bitstream and
+derives its timers from it; applications get it from
+`of_get_caps()->cpu_freq_hz` and must not assume 100 MHz.
 
 | Bundled image | Seed | Setup | Worst hold |
 | --- | ---: | ---: | ---: |
@@ -861,7 +862,8 @@ from `of_get_caps()->cpu_freq_hz` and must not assume 100 MHz.
 
 Every path inside the FPGA closes timing at every corner. The SDRAM pins cannot
 be signed off on paper at 142.5 MHz; their clock phase comes from a 30 minute
-test on one Pocket. Each image is the optimized CPU/GPU
+test on one Pocket, so other units may not run reliably at it. If yours does
+not, use SDK 1.0.0, which runs the SDRAM at 95 MHz. Each image is the optimized CPU/GPU
 profile with the cached audio mixer, and os30 is the Half-Life profile.
 `runtime/MANIFEST` records the exact images. The SDK's `ap_core.sof` (used
 by `make debug`) is the os25 fit.
