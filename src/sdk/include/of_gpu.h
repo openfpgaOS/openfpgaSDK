@@ -310,6 +310,9 @@ static uint32_t _gpu_base;
  * touch these — which memory backs "fast textures" (a dedicated sync-burst chip
  * on Pocket, nothing on MiSTer) is an implementation detail. */
 #define _GPU_FAST_TEX_ENABLE    OF_GPU_REG(0x38)  /* bit0 = route tex-cache fills to fast mem */
+/* bit1 of the same register: dithered texture filter for 3D rows (os30; other
+ * cores ignore it).  Kept here because every route change writes the register. */
+static uint32_t _of_gpu_tex_filter __attribute__((unused));
 #define _GPU_FAST_TEX_UP_ADDR   OF_GPU_REG(0x08)  /* fast-tex upload word pointer (auto-inc) */
 #define _GPU_FAST_TEX_UP_DATA   OF_GPU_REG(0x3C)  /* W: upload data word; R bit0 = upload busy */
 
@@ -1660,7 +1663,7 @@ static inline void of_gpu_init(void) {
      * stopped the pipeline and the delay outlasts any texture-cache fill in
      * flight, so the fill response mux cannot switch mid-burst.  The register
      * is ignored on cores without fast texture memory. */
-    _GPU_FAST_TEX_ENABLE = 0u;
+    _GPU_FAST_TEX_ENABLE = _of_gpu_tex_filter;
     /* Soft/ring reset does not clear the completed fence on existing cores.
      * Start beyond it so reinitialization cannot accept a stale completion. */
     _gpu_fence_next = GPU_FENCE_REACHED + 1u;
@@ -2379,8 +2382,14 @@ static inline void of_gpu_set_framebuffer(uint32_t addr, uint16_t stride) {
  * (enable=1) or SDRAM (enable=0).  GPU must be idle — flushes the tex cache.
  * No-op where there is no fast texture memory. */
 static inline void _of_gpu_route_fast_tex(int enable) {
-    _GPU_FAST_TEX_ENABLE = enable ? 1u : 0u;
+    _GPU_FAST_TEX_ENABLE = (enable ? 1u : 0u) | _of_gpu_tex_filter;
     GPU_TEX_FLUSH = 1u;
+}
+
+/* Texture filter on or off, `fast` is the current route.  GPU must be idle. */
+static inline void _of_gpu_set_tex_filter(int on, int fast) {
+    _of_gpu_tex_filter = on ? 2u : 0u;
+    _GPU_FAST_TEX_ENABLE = (fast ? 1u : 0u) | _of_gpu_tex_filter;
 }
 
 /* Stream `nwords` 32-bit words into fast texture memory at byte offset

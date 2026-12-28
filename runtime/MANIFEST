@@ -1,26 +1,27 @@
-# Pocket release 2026-12-26, SDK 1.1.0 (openfpgaOS core 1.1.0, OS 1.1.0).
-# pocket/os.bin is the OS 1.1.0 kernel (sha256 1eb00b5b). All three images
-# run CPU and GPU at 95 MHz and SDRAM at 142.5 MHz and carry the boot code of
-# the same firmware link (firmware.mif b908a32d plus the SDRAM clock word);
-# pair them only with this os.bin. Built with OSxx_OPTIMIZED=1 AUDIO_BANK=1
-# FASTPATH=1 SDRAM_142=1. All paths inside the FPGA pass timing:
-# os20: seed 31, setup +0.017 ns, worst hold +0.038 ns.
-# os25: seed 31, setup +0.173 ns, worst hold +0.015 ns.
-# os30: seed 1, setup +0.135 ns, worst hold +0.094 ns.
-# The SDRAM pins cannot be signed off on paper at 142.5 MHz; clock phase and
-# read point come from a 30 minute test on one Pocket.
+# Pocket release 2026-12-28, SDK 1.1.1 (openfpgaOS core 1.1.1, OS 1.1.1).
+# pocket/os.bin is the OS 1.1.1 kernel (sha256 1f75fdff). The three images
+# carry the boot code of the same firmware link (firmware.mif b908a32d plus the
+# SDRAM clock word); pair them only with this os.bin. Built with OSxx_OPTIMIZED=1
+# AUDIO_BANK=1 FASTPATH=1 and SDRAM_158=1 (os20, os30) or SDRAM_160=1 (os25);
+# os30 also with GPU_FLOW=1. All paths inside the FPGA pass timing:
+# os20: CPU / SDRAM 95 / 158.3 MHz, seed 67, setup +0.045 ns, worst hold +0.022 ns.
+# os25: CPU / SDRAM 100 / 160 MHz, seed 37, setup +0.008 ns, worst hold +0.092 ns.
+# os30: CPU / SDRAM 95 / 158.3 MHz, seed 6, setup +0.085 ns, worst hold +0.045 ns.
+# The SDRAM pins cannot be signed off on paper at these speeds; clock phase and
+# read point come from a memory test on one Pocket at 158.3 MHz and are carried
+# over to 160 MHz.
 # ap_core.sof is the os25 fit. loader.bin and bank.ofsf unchanged. MiSTer
 # entries are unchanged from SDK 0.9.10 and retain their prior provenance.
 # openfpgaOS runtime publish manifest — written by 'make sdk'.
 # Consumers (platforms/<t>/image.sh) verify staged artifacts against
 # these md5s; a mismatch means a hand-mixed runtime set, which boots
-# into undefined behaviour.  source: openfpgaOS core 1.1.0
+# into undefined behaviour.  source: openfpgaOS core 1.1.1
 769c01d5b16c190a9d7745264e5072e4  ./bank.ofsf
 2e5435c21ecd8f018f40b3e9acc927b9  ./mister/openfpgaOS.rbf
 198dc5b243f94e8b47b81bdf4390c477  ./mister/os.bin
-17ba093097d1d902a05c5c8b0bb665ca  ./pocket/ap_core.sof
+6172231880aea40defe028815ec77d3b  ./pocket/ap_core.sof
 48c625e82daf68d14680893ac8cb27af  ./pocket/loader.bin
-3acbfef16b12c614d446639589819654  ./pocket/os.bin
-5fcc71e686c053bdcb646bdf7bc308b3  ./pocket/os20.rbf_r
-2c65246a6d88c08fe0c125bbc66e1cab  ./pocket/os25.rbf_r
-5df55785c16430ca262f6c1ea3fc4085  ./pocket/os30.rbf_r
+93c3c14121c9909373314fee5d8fc264  ./pocket/os.bin
+d4bdad074e07b3edff23418e3cc28741  ./pocket/os20.rbf_r
+46a2c470e16851b819e2e1d03e20b190  ./pocket/os25.rbf_r
+1325de9b0a32bac662653d65b390e884  ./pocket/os30.rbf_r
