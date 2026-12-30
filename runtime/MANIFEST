@@ -1,13 +1,13 @@
-# Pocket release 2026-12-29, SDK 1.1.2 (openfpgaOS core 1.1.2, OS 1.1.2).
-# pocket/os.bin is the OS 1.1.2 kernel (sha256 0d2e0171). The three images
-# are the layouts of 1.1.1 with the boot ROM of the same firmware link
-# (firmware.mif 1ceb93ec plus the SDRAM clock word) and nothing else changed.
-# They refuse an os.bin that does not belong to them. Built with OSxx_OPTIMIZED=1
-# AUDIO_BANK=1 FASTPATH=1 and SDRAM_158=1 (os20, os30) or SDRAM_160=1 (os25);
-# os30 also with GPU_FLOW=1. All paths inside the FPGA pass timing:
+# Pocket release 2026-12-29, SDK 1.2.0 (openfpgaOS core 1.2.0, OS 1.2.0).
+# pocket/os.bin is the OS 1.2.0 kernel (sha256 bfda69a6). os20, os25 and
+# ap_core.sof are the files of 1.1.2, unchanged: the boot ROM (firmware.mif
+# 1ceb93ec plus the SDRAM clock word) runs every os.bin with the same link id.
+# os30 is new. Built with OS30_OPTIMIZED=1 AUDIO_BANK=1 FASTPATH=1 SDRAM_158=1
+# GPU_FLOW=1 BLEND_FLOW=1 ANALOGIZER_VGA=1 DOCK_INPUT=1 ANALOGIZER_PS2=1
+# TEX_BILINEAR=1. All paths inside the FPGA pass timing:
 # os20: CPU / SDRAM 95 / 158.3 MHz, seed 67, setup +0.045 ns, worst hold +0.022 ns.
 # os25: CPU / SDRAM 100 / 160 MHz, seed 37, setup +0.008 ns, worst hold +0.092 ns.
-# os30: CPU / SDRAM 95 / 158.3 MHz, seed 6, setup +0.085 ns, worst hold +0.045 ns.
+# os30: CPU / SDRAM 95 / 158.3 MHz, seed 1, setup +0.174 ns, worst hold +0.018 ns.
 # The SDRAM pins cannot be signed off on paper at these speeds; clock phase and
 # read point come from a memory test on one Pocket at 158.3 MHz and are carried
 # over to 160 MHz.
@@ -16,13 +16,13 @@
 # openfpgaOS runtime publish manifest — written by 'make sdk'.
 # Consumers (platforms/<t>/image.sh) verify staged artifacts against
 # these md5s; a mismatch means a hand-mixed runtime set, which boots
-# into undefined behaviour.  source: openfpgaOS core 1.1.2
+# into undefined behaviour.  source: openfpgaOS core 1.2.0
 769c01d5b16c190a9d7745264e5072e4  ./bank.ofsf
 2e5435c21ecd8f018f40b3e9acc927b9  ./mister/openfpgaOS.rbf
 198dc5b243f94e8b47b81bdf4390c477  ./mister/os.bin
 c65c24df2166781b365f31bce237d3f3  ./pocket/ap_core.sof
 48c625e82daf68d14680893ac8cb27af  ./pocket/loader.bin
-30df81c2ac471c0d9e0f939f3d0b8995  ./pocket/os.bin
+d0513baea5f27822a886863bd99288a6  ./pocket/os.bin
 56fec46d49977f1243afa85cd1534ed8  ./pocket/os20.rbf_r
 453d38bc9254c579fccd06a6884fcf8f  ./pocket/os25.rbf_r
-90e79eb6ccb93e8146d8de7be4a6630a  ./pocket/os30.rbf_r
+ea1a0a3e4474a232788bfb9afa627de0  ./pocket/os30.rbf_r
