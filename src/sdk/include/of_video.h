@@ -135,9 +135,7 @@ static inline void __of_video_default_caps(of_video_caps_t *out) {
 
 #include "of_services.h"
 
-#define OF_VIDEO_SVC_INDEX(field) \
-    ((uint32_t)((offsetof(struct of_services_table, field) - \
-                 offsetof(struct of_services_table, video_init)) / sizeof(void *)))
+#define OF_VIDEO_SVC_INDEX(field) OF_SVC_INDEX(field)
 
 static inline void of_video_init(void) {
     OF_SVC->video_init();

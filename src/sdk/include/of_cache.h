@@ -51,9 +51,10 @@ static inline void of_cache_inval_range(void *addr, uint32_t size) {
  * DRAM directly and see stale bytes.  Use this whenever you've just
  * written a buffer that an external master will read.  Falls back to
  * the full cache_flush() on older firmware that doesn't expose this
- * service entry. */
+ * service entry (OF_SVC_HAS: the entry may lie past the end of an older
+ * OS's table, so a plain NULL test would read foreign memory). */
 static inline void of_cache_flush_range(void *addr, uint32_t size) {
-    if (OF_SVC->cache_flush_range)
+    if (OF_SVC_HAS(cache_flush_range))
         OF_SVC->cache_flush_range(addr, size);
     else
         OF_SVC->cache_flush();

@@ -1,7 +1,8 @@
-# Pocket release 2026-12-28, SDK 1.1.1 (openfpgaOS core 1.1.1, OS 1.1.1).
-# pocket/os.bin is the OS 1.1.1 kernel (sha256 1f75fdff). The three images
-# carry the boot code of the same firmware link (firmware.mif b908a32d plus the
-# SDRAM clock word); pair them only with this os.bin. Built with OSxx_OPTIMIZED=1
+# Pocket release 2026-12-29, SDK 1.1.2 (openfpgaOS core 1.1.2, OS 1.1.2).
+# pocket/os.bin is the OS 1.1.2 kernel (sha256 0d2e0171). The three images
+# are the layouts of 1.1.1 with the boot ROM of the same firmware link
+# (firmware.mif 1ceb93ec plus the SDRAM clock word) and nothing else changed.
+# They refuse an os.bin that does not belong to them. Built with OSxx_OPTIMIZED=1
 # AUDIO_BANK=1 FASTPATH=1 and SDRAM_158=1 (os20, os30) or SDRAM_160=1 (os25);
 # os30 also with GPU_FLOW=1. All paths inside the FPGA pass timing:
 # os20: CPU / SDRAM 95 / 158.3 MHz, seed 67, setup +0.045 ns, worst hold +0.022 ns.
@@ -10,18 +11,18 @@
 # The SDRAM pins cannot be signed off on paper at these speeds; clock phase and
 # read point come from a memory test on one Pocket at 158.3 MHz and are carried
 # over to 160 MHz.
-# ap_core.sof is the os25 fit. loader.bin and bank.ofsf unchanged. MiSTer
+# ap_core.sof is the os25 image. loader.bin and bank.ofsf unchanged. MiSTer
 # entries are unchanged from SDK 0.9.10 and retain their prior provenance.
 # openfpgaOS runtime publish manifest — written by 'make sdk'.
 # Consumers (platforms/<t>/image.sh) verify staged artifacts against
 # these md5s; a mismatch means a hand-mixed runtime set, which boots
-# into undefined behaviour.  source: openfpgaOS core 1.1.1
+# into undefined behaviour.  source: openfpgaOS core 1.1.2
 769c01d5b16c190a9d7745264e5072e4  ./bank.ofsf
 2e5435c21ecd8f018f40b3e9acc927b9  ./mister/openfpgaOS.rbf
 198dc5b243f94e8b47b81bdf4390c477  ./mister/os.bin
-6172231880aea40defe028815ec77d3b  ./pocket/ap_core.sof
+c65c24df2166781b365f31bce237d3f3  ./pocket/ap_core.sof
 48c625e82daf68d14680893ac8cb27af  ./pocket/loader.bin
-93c3c14121c9909373314fee5d8fc264  ./pocket/os.bin
-d4bdad074e07b3edff23418e3cc28741  ./pocket/os20.rbf_r
-46a2c470e16851b819e2e1d03e20b190  ./pocket/os25.rbf_r
-1325de9b0a32bac662653d65b390e884  ./pocket/os30.rbf_r
+30df81c2ac471c0d9e0f939f3d0b8995  ./pocket/os.bin
+56fec46d49977f1243afa85cd1534ed8  ./pocket/os20.rbf_r
+453d38bc9254c579fccd06a6884fcf8f  ./pocket/os25.rbf_r
+90e79eb6ccb93e8146d8de7be4a6630a  ./pocket/os30.rbf_r

@@ -182,7 +182,7 @@ struct of_services_table {
      *    The openFPGA manifest identifies data slots by numeric id;
      *    this service lets apps tell the kernel which id holds which
      *    filename so fopen() by name resolves correctly. Overwrites
-     *    any prior mapping for the same filename. Max 32 entries. */
+     *    any prior mapping for the same filename. Max 64 names. */
     void      (*file_slot_register)(uint32_t slot_id, const char *filename);
 
     /* -- SoundFont preload (append-only, ABI-stable) --
@@ -337,6 +337,19 @@ struct of_services_table {
     const uint8_t *(*mixer_publish_immutable_pcm)(const uint8_t *pcm_s16,
                                                   uint32_t sample_count);
 };
+
+/* Is an entry there?  The table only grows at its end, and `count` says how
+ * many entries the running OS filled in, so an app built against a newer SDK
+ * must not read an entry past it: that memory belongs to something else.
+ * OF_SVC_HAS(field) is true when the entry is inside the table and not NULL.
+ * Every entry added after the first release needs this check before use.
+ * (The per-header macros OF_VIDEO_SVC_INDEX, OF_SVC_FIELD_INDEX and so on
+ * are older names for OF_SVC_INDEX.) */
+#define OF_SVC_INDEX(field) \
+    ((uint32_t)((offsetof(struct of_services_table, field) - \
+                 offsetof(struct of_services_table, video_init)) / sizeof(void *)))
+#define OF_SVC_HAS(field) \
+    (OF_SVC && OF_SVC->count > OF_SVC_INDEX(field) && OF_SVC->field)
 
 #ifndef OF_PC
 

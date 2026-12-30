@@ -58,9 +58,7 @@ typedef uint64_t of_mixer_handle_t;
 
 #include "of_services.h"
 
-#define OF_SVC_FIELD_INDEX(field) \
-    ((uint32_t)((offsetof(struct of_services_table, field) - \
-                 offsetof(struct of_services_table, video_init)) / sizeof(void *)))
+#define OF_SVC_FIELD_INDEX(field) OF_SVC_INDEX(field)
 
 #define OF_SVC_HAS_FIELD(field) \
     (OF_SVC && (OF_SVC->count > OF_SVC_FIELD_INDEX(field)))

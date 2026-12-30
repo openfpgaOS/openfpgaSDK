@@ -873,7 +873,7 @@ by `make debug`) is the os25 fit.
 **Kernel and bitstream belong together.** Each image carries the boot code
 from the same firmware build as the bundled `os.bin`, so don't pair this
 `os.bin` with an older `.rbf_r`, or an older `os.bin` with these images. The
-kernel reports API 1.1.1. Since 0.9.1 the mixer divides the final mix by 4
+kernel reports API 1.1.2. Since 0.9.1 the mixer divides the final mix by 4
 instead of 16 (`of_get_version() >= OF_VERSION(0,9,1)`); all three images are
 built with that mixer.
 

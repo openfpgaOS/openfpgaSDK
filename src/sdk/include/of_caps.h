@@ -7,8 +7,8 @@
 /*
  * of_caps.h -- openfpgaOS Capability Descriptors
  *
- * The OS populates a capability struct at a fixed BRAM address before
- * launching the application. Apps read it to discover the platform,
+ * The OS populates a capability struct before launching the application
+ * and passes its address in the AT_OF_CAPS auxv entry. Apps read it to discover the platform,
  * available hardware, memory layout, and OS services.
  *
  * This replaces hardcoded addresses (framebuffer base, audio reserve,

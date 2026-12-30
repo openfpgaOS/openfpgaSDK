@@ -26,9 +26,7 @@
 
 #include "of_services.h"
 
-#define OF_CONFIG_SVC_INDEX(field) \
-    ((uint32_t)((offsetof(struct of_services_table, field) - \
-                 offsetof(struct of_services_table, video_init)) / sizeof(void *)))
+#define OF_CONFIG_SVC_INDEX(field) OF_SVC_INDEX(field)
 
 #define OF_CONFIG_SVC_HAS(field) \
     (OF_SVC && (OF_SVC->count > OF_CONFIG_SVC_INDEX(field)))

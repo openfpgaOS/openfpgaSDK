@@ -25,8 +25,7 @@ extern "C" {
 
 #include "of_services.h"
 
-#define OF_INPUT_SVC_FIELD_INDEX(field) \
-    ((uint32_t)((offsetof(struct of_services_table, field) - 12u) / sizeof(void *)))
+#define OF_INPUT_SVC_FIELD_INDEX(field) OF_SVC_INDEX(field)
 
 /* Polled controller snapshots live in of_init.c so every translation unit
  * sees the same input state while the of_btn* helpers remain inline. */

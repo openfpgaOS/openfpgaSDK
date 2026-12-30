@@ -34,7 +34,7 @@
  * The kernel auto-discovers APF filenames at boot. Apps can still call
  * this when they want to provide or override a binding explicitly.
  * Overwrites any prior mapping with the same name.
- * Max 32 registrations total.
+ * Max 64 names in total (the table also holds the names found at boot).
  *
  *   of_file_slot_register(3, "data.bin");
  *   FILE *f = fopen("data.bin", "rb");
@@ -120,9 +120,7 @@ static inline int of_file_async_busy(void) {
  * matching the kernel's count = (sizeof(table) - header)/sizeof(void*). Used
  * to gate a call on OF_SVC->count for forward/backward ABI compatibility. */
 #ifndef OF_FILE_SVC_INDEX
-#define OF_FILE_SVC_INDEX(field) \
-    ((uint32_t)((offsetof(struct of_services_table, field) - \
-                 offsetof(struct of_services_table, video_init)) / sizeof(void *)))
+#define OF_FILE_SVC_INDEX(field) OF_SVC_INDEX(field)
 #endif
 
 /* Register a hook invoked while a BLOCKING file read waits on its DMA, so the
