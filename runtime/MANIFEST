@@ -1,13 +1,12 @@
-# Pocket release 2026-12-29, SDK 1.2.0 (openfpgaOS core 1.2.0, OS 1.2.0).
-# pocket/os.bin is the OS 1.2.0 kernel (sha256 bfda69a6). os20, os25 and
-# ap_core.sof are the files of 1.1.2, unchanged: the boot ROM (firmware.mif
-# 1ceb93ec plus the SDRAM clock word) runs every os.bin with the same link id.
-# os30 is new. Built with OS30_OPTIMIZED=1 AUDIO_BANK=1 FASTPATH=1 SDRAM_158=1
-# GPU_FLOW=1 BLEND_FLOW=1 ANALOGIZER_VGA=1 DOCK_INPUT=1 ANALOGIZER_PS2=1
-# TEX_BILINEAR=1. All paths inside the FPGA pass timing:
-# os20: CPU / SDRAM 95 / 158.3 MHz, seed 67, setup +0.045 ns, worst hold +0.022 ns.
-# os25: CPU / SDRAM 100 / 160 MHz, seed 37, setup +0.008 ns, worst hold +0.092 ns.
-# os30: CPU / SDRAM 95 / 158.3 MHz, seed 1, setup +0.174 ns, worst hold +0.018 ns.
+# Pocket release 2027-01-01, SDK 1.3.0 (openfpgaOS core 1.3.0, OS 1.3.0).
+# pocket/os.bin is the OS 1.3.0 kernel (sha256 7638b2cc). All images are new:
+# those of 1.2.0 with the link port for a ChisLink (LINK_GBA=1, os30 also
+# LINK_CABLE=2: link cable and GBA Wireless Adapter). The boot ROM is that of 1.2.0 (firmware.mif 1ceb93ec plus the
+# SDRAM clock word); it runs every os.bin with the same link id. The build
+# commands are in the README of openfpgaCore. All paths inside the FPGA pass timing:
+# os20: CPU / SDRAM 95 / 158.3 MHz, seed 67, setup +0.307 ns, worst hold +0.049 ns.
+# os25: CPU / SDRAM 100 / 160 MHz, seed 3, setup +0.072 ns, worst hold +0.065 ns.
+# os30: CPU / SDRAM 95 / 158.3 MHz, seed 4, setup +0.162 ns, worst hold +0.082 ns.
 # The SDRAM pins cannot be signed off on paper at these speeds; clock phase and
 # read point come from a memory test on one Pocket at 158.3 MHz and are carried
 # over to 160 MHz.
@@ -16,13 +15,13 @@
 # openfpgaOS runtime publish manifest — written by 'make sdk'.
 # Consumers (platforms/<t>/image.sh) verify staged artifacts against
 # these md5s; a mismatch means a hand-mixed runtime set, which boots
-# into undefined behaviour.  source: openfpgaOS core 1.2.0
+# into undefined behaviour.  source: openfpgaOS core 1.3.0
 769c01d5b16c190a9d7745264e5072e4  ./bank.ofsf
 2e5435c21ecd8f018f40b3e9acc927b9  ./mister/openfpgaOS.rbf
 198dc5b243f94e8b47b81bdf4390c477  ./mister/os.bin
-c65c24df2166781b365f31bce237d3f3  ./pocket/ap_core.sof
+5bc210611ec8471be01acdb55c960bd4  ./pocket/ap_core.sof
 48c625e82daf68d14680893ac8cb27af  ./pocket/loader.bin
-d0513baea5f27822a886863bd99288a6  ./pocket/os.bin
-56fec46d49977f1243afa85cd1534ed8  ./pocket/os20.rbf_r
-453d38bc9254c579fccd06a6884fcf8f  ./pocket/os25.rbf_r
-ea1a0a3e4474a232788bfb9afa627de0  ./pocket/os30.rbf_r
+42d3c729d9843d7073e92e520b641df1  ./pocket/os.bin
+932dc9556cd9ad69706959fd08e1b735  ./pocket/os20.rbf_r
+83a839fcd852199f761340af31ab0f35  ./pocket/os25.rbf_r
+575e85f02ea4cc1b6780a2e4cfffdfae  ./pocket/os30.rbf_r

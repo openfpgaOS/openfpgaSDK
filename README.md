@@ -550,6 +550,29 @@ int ok = of_link_recv(&data_32bit);        // Receive 32-bit word (0=success)
 uint32_t status = of_link_status();        // Connection status
 ```
 
+### Controller and network through the link port — `of_udp.h`
+
+The OS drives a ChisLink in the link port (cores 1.3.0 and later). An Xbox Wireless
+Controller becomes player 1 in `of_input.h`; an app needs no code for it. UDP packets:
+
+```c
+of_wifi_info_t w;
+while (of_wifi(1, &w) == OF_WIFI_JOINING) { /* show something, wait */ }
+if (w.state == OF_WIFI_ON) {
+    int s = of_udp_open(0);                        // any free port
+    of_udp_send(s, 0xC0A80114, 27910, data, len);  // 192.168.1.20, up to 1400 bytes
+    n = of_udp_recv(s, &ip, &port, buf, sizeof buf); // 0: nothing there
+}
+```
+
+The same calls also work between Pockets without Wi-Fi: over a Game Boy Advance link
+cable (two Pockets) or Game Boy Advance Wireless Adapters (two to four). Let the player
+choose and pass `OF_NET_CHISLINK`, `OF_NET_CABLE` or `OF_NET_WIRELESS` to `of_wifi()`;
+`of_wifi(OF_NET_FOUND, 0)` says what the OS saw at boot. Cable and adapter need the os30
+image or Diablo's os20 image. The others answer `OF_WIFI_UNSUPPORTED`.
+
+Without a ChisLink, or on an older OS, the calls fail politely. The ChisLink must already know your Wi-Fi. To keep the Wi-Fi and the controller connected at the same time, it needs our own firmware, *pocketlink*: see the [core release](https://github.com/openfpgaOS/openfpgaCore/releases/tag/openfpgaos-pocket-v1.3.0). With the maker's firmware, use one of the two.
+
 ### Interact — `of_interact.h`
 
 Read Pocket menu options (defined in `interact.json`). Up to 64 variables. **Pocket-only** — MiSTer has no `interact.json` menus.
@@ -873,7 +896,7 @@ by `make debug`) is the os25 fit.
 **Kernel and bitstream belong together.** Each image carries the boot code
 from the same firmware build as the bundled `os.bin`, so don't pair this
 `os.bin` with an older `.rbf_r`, or an older `os.bin` with these images. The
-kernel reports API 1.2.0. Since 0.9.1 the mixer divides the final mix by 4
+kernel reports API 1.3.0. Since 0.9.1 the mixer divides the final mix by 4
 instead of 16 (`of_get_version() >= OF_VERSION(0,9,1)`); all three images are
 built with that mixer.
 
@@ -897,7 +920,7 @@ the running bitstream, so it always exercises os25.
 
 | Capability | **os20** (2D) | **os25** (default — 2.5D) | **os30** (3D) |
 |---|:---:|:---:|:---:|
-| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D, Quake | Half-Life, Quake2, SM64, `triangles` |
+| **Built for** | Diablo, ScummVM (CPU renderers) | Doom, Heretic, Hexen, Duke3D | Half-Life, Quake, Quake2, SM64, `triangles` |
 | Baseline affine spans | ✓ | ✓ | ✓ |
 | Colormaps, translucency table | ✓ | ✓ | — |
 | Truecolor RGB565 spans (`OF_HW_GPU_TRUECOLOR`) | — | — | ✓ (every span writes RGB565) |

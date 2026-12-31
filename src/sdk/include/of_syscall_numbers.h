@@ -175,6 +175,13 @@ enum of_memory_fid {
     OF_MEMORY_FID_FREE    = 1,
     OF_MEMORY_FID_REALLOC = 2,
     OF_MEMORY_FID_CALLOC  = 3,
+    /* App memory state and discardable blocks (of_mem.h).  An OS that does
+     * not have them answers OF_ERR_NOT_SUPPORTED. */
+    OF_MEMORY_FID_INFO        = 4,  /* (struct of_mem_info *, sizeof) */
+    OF_MEMORY_FID_CACHE_ALLOC = 5,  /* (handle, size) -> address or 0 */
+    OF_MEMORY_FID_CACHE_PIN   = 6,  /* (handle) -> address or 0       */
+    OF_MEMORY_FID_CACHE_UNPIN = 7,  /* (handle)                       */
+    OF_MEMORY_FID_CACHE_FREE  = 8,  /* (handle)                       */
 };
 
 /* -- OF_EID_MIXER -- */
